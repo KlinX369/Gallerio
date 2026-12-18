@@ -1,0 +1,9 @@
+node_modules/
+.env
+backend/.env
+backend/private-uploads/*
+!backend/private-uploads/.gitkeep
+dist/
+coverage/
+*.log
+frontend/node_modules/

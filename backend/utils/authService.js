@@ -1,0 +1,298 @@
+const crypto = require("crypto");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const { OAuth2Client } = require("google-auth-library");
+const { User, Session } = require("../src/models");
+const { httpError } = require("./http");
+const { sendEmail } = require("./sendEmail");
+const { getFrontendUrl, getFrontendOrigins } = require("./urls");
+const { findPendingInvitation, acceptInvitation } = require("../src/services/connectionInvitations");
+const { findPendingCircleInvitation, acceptCircleInvitation } = require("../src/services/circleInvitations");
+
+function cookieOptions(maxAge) {
+  const production = process.env.NODE_ENV === "production";
+  return { httpOnly: true, secure: production, sameSite: production ? "strict" : "lax", maxAge, path: "/" };
+}
+
+function setCsrfCookie(res) {
+  const token = crypto.randomBytes(32).toString("hex");
+  res.cookie("gallerio_csrf", token, { httpOnly: false, secure: process.env.NODE_ENV === "production", sameSite: process.env.NODE_ENV === "production" ? "strict" : "lax", path: "/" });
+  return token;
+}
+
+async function registerAccount({ displayName, email, password, invitationToken, circleInvitationToken }, frontendOrigin) {
+  if (!displayName || !email || !password) throw httpError(400, "Display name, email and password are required");
+  if (!isStrongPassword(password)) throw httpError(400, "Password must be at least 12 characters and include uppercase, lowercase, number, and symbol characters");
+  if (String(displayName).trim().length < 2 || String(displayName).trim().length > 80) throw httpError(400, "Display name must be between 2 and 80 characters");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) throw httpError(400, "Enter a valid email address");
+  const normalizedEmail = String(email).trim().toLowerCase();
+  if (invitationToken) await findPendingInvitation(invitationToken, normalizedEmail);
+  if (circleInvitationToken) await findPendingCircleInvitation(circleInvitationToken, normalizedEmail);
+  if (await User.exists({ email: normalizedEmail })) throw httpError(409, "An account with this email already exists");
+  const passwordHash = await bcrypt.hash(password, 12);
+  const user = await User.create({ displayName: String(displayName).trim(), email: normalizedEmail, passwordHash });
+  try {
+    await issueEmailVerification(
+      user,
+      frontendOrigin,
+      invitationToken,
+      circleInvitationToken,
+      Boolean(invitationToken || circleInvitationToken)
+    );
+  } catch (error) {
+    await User.deleteOne({ _id: user._id });
+    throw error;
+  }
+  return { id: String(user._id), displayName: user.displayName, email: user.email };
+}
+
+async function loginWithPassword({ email, password }, res) {
+  if (!email || !password) throw httpError(400, "Email and password are required");
+  const user = await User.findOne({ email: String(email).trim().toLowerCase() }).select("+passwordHash");
+  if (!user || !await bcrypt.compare(password, user.passwordHash || "")) throw httpError(401, "Invalid email or password");
+  if (user.accountStatus !== "active") throw httpError(403, "Account is unavailable");
+  return createAuthenticatedSession(user, res);
+}
+
+async function createAuthenticatedSession(user, res) {
+  const tokenId = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  await Session.create({ userId: user._id, tokenId, expiresAt });
+  const token = jwt.sign({ sub: String(user._id), jti: tokenId }, process.env.JWT_SECRET, { issuer: "gallerio", algorithm: "HS256", expiresIn: "7d" });
+  res.cookie("gallerio_session", token, cookieOptions(7 * 24 * 60 * 60 * 1000));
+  setCsrfCookie(res);
+  return { id: String(user._id), displayName: user.displayName, email: user.email, isAdmin: String(user.email).toLowerCase() === String(process.env.ADMIN_EMAIL || "").trim().toLowerCase() };
+}
+
+async function logout(req, res) {
+  if (req.session) await Session.updateOne({ _id: req.session._id }, { $set: { revokedAt: new Date() } });
+  res.clearCookie("gallerio_session", { path: "/" });
+  res.clearCookie("gallerio_csrf", { path: "/" });
+}
+
+async function currentUser(user) {
+  return {
+    id: String(user._id),
+    displayName: user.displayName,
+    email: user.email,
+    profilePhotoId: user.profilePhotoId ? String(user.profilePhotoId) : null,
+    emailVerifiedAt: user.emailVerifiedAt,
+    accountStatus: user.accountStatus,
+    storageUsed: user.storageUsed,
+    storageQuota: user.storageQuota,
+    isAdmin: String(user.email).toLowerCase() === String(process.env.ADMIN_EMAIL || "").toLowerCase()
+  };
+}
+
+async function listSessions(userId, currentTokenId) {
+  const sessions = await Session.find({ userId, revokedAt: null, expiresAt: { $gt: new Date() } }).sort({ createdAt: -1 });
+  return sessions.map(session => ({ id: String(session._id), current: session.tokenId === currentTokenId, createdAt: session.createdAt, expiresAt: session.expiresAt }));
+}
+
+async function revokeSession(userId, sessionId, currentTokenId) {
+  const session = await Session.findOne({ _id: sessionId, userId });
+  if (!session) throw httpError(404, "Session not found");
+  session.revokedAt = new Date();
+  await session.save();
+}
+
+async function changePassword({ userId, currentPassword, newPassword }) {
+  if (!isStrongPassword(newPassword)) throw httpError(400, "Password must be at least 12 characters and include uppercase, lowercase, number, and symbol characters");
+  const user = await User.findById(userId).select("+passwordHash");
+  if (!user || !await bcrypt.compare(currentPassword || "", user.passwordHash || "")) throw httpError(400, "Current password is incorrect");
+  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  await user.save();
+  await Session.updateMany({ userId, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  return { changed: true };
+}
+
+async function issueEmailVerification(user, frontendOrigin, invitationToken, circleInvitationToken, required = false) {
+  const token = crypto.randomBytes(32).toString("hex");
+  user.verificationTokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  user.verificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  await user.save();
+  const inviteQuery = invitationToken ? `&invite=${encodeURIComponent(invitationToken)}` : "";
+  const circleInviteQuery = circleInvitationToken ? `&circleInvite=${encodeURIComponent(circleInvitationToken)}` : "";
+  try {
+    await sendEmail({
+      to: user.email,
+      subject: "Verify your Gallerio account",
+      text: `Verify your Gallerio account:\n\n${getFrontendUrl(frontendOrigin)}/#verify=${token}${inviteQuery}${circleInviteQuery}\n\nThis link expires in 24 hours and can only be used once.`
+    });
+  } catch (error) {
+    if (required || process.env.NODE_ENV === "production") throw httpError(503, "Account verification email could not be delivered");
+  }
+}
+
+async function verifyEmail(token, invitationToken, circleInvitationToken) {
+  if (!token || typeof token !== "string" || token.length < 32) throw httpError(400, "Invalid verification token");
+  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const user = await User.findOne({
+    verificationTokenHash: tokenHash,
+    verificationExpiresAt: { $gt: new Date() }
+  }).select("+verificationTokenHash +verificationExpiresAt");
+  if (!user) throw httpError(400, "Verification token is invalid or has already been used");
+  const invitation = invitationToken ? await findPendingInvitation(invitationToken, user.email) : null;
+  const circleInvitation = circleInvitationToken
+    ? await findPendingCircleInvitation(circleInvitationToken, user.email)
+    : null;
+  user.emailVerifiedAt = new Date();
+  user.verificationTokenHash = null;
+  user.verificationExpiresAt = null;
+  await user.save();
+  if (invitation) await acceptInvitation(invitation, user);
+  if (circleInvitation) await acceptCircleInvitation(circleInvitation, user);
+  return {
+    verified: true,
+    invitationAccepted: Boolean(invitation),
+    circleInvitationAccepted: Boolean(circleInvitation)
+  };
+}
+
+async function resendVerification(email, frontendOrigin) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  const user = await User.findOne({ email: normalizedEmail }).select("+verificationTokenHash +verificationExpiresAt");
+  if (user && !user.emailVerifiedAt) await issueEmailVerification(user, frontendOrigin);
+  return { message: "If an unverified account exists, a verification email has been sent." };
+}
+
+async function requestPasswordReset(email, delivery = "link", frontendOrigin) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  const user = await User.findOne({ email: normalizedEmail }).select("+passwordResetTokenHash +passwordResetCodeHash +passwordResetExpiresAt");
+  if (user) {
+    user.passwordResetExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
+    user.passwordResetTokenHash = null;
+    user.passwordResetCodeHash = null;
+    let resetSecret;
+    if (delivery === "code") {
+      resetSecret = String(crypto.randomInt(100000, 1000000));
+      user.passwordResetCodeHash = crypto.createHash("sha256").update(`${normalizedEmail}:${resetSecret}`).digest("hex");
+    } else {
+      resetSecret = crypto.randomBytes(32).toString("hex");
+      user.passwordResetTokenHash = crypto.createHash("sha256").update(resetSecret).digest("hex");
+    }
+    await user.save();
+    try {
+      await sendEmail({
+        to: user.email,
+        subject: "Reset your Gallerio password",
+        text: delivery === "code"
+          ? `Your Gallerio password reset code is ${resetSecret}\n\nThis code expires in 30 minutes and can only be used once.`
+          : `Reset your Gallerio password:\n\n${getFrontendUrl(frontendOrigin)}/#reset=${resetSecret}\n\nThis link expires in 30 minutes and can only be used once.`
+      });
+    } catch (error) {
+      if (process.env.NODE_ENV === "production") throw httpError(503, "Password reset email could not be delivered");
+    }
+  }
+  return { message: "If an account exists for this email, password reset instructions have been sent." };
+}
+
+async function resetPassword({ token, code, email, newPassword }) {
+  if (!isStrongPassword(newPassword)) throw httpError(400, "Password must be at least 12 characters and include uppercase, lowercase, number, and symbol characters");
+  let user;
+  if (code) {
+    const normalizedEmail = String(email || "").trim().toLowerCase();
+    if (!normalizedEmail || !/^\d{6}$/.test(String(code))) throw httpError(400, "Enter a valid six-digit reset code");
+    const codeHash = crypto.createHash("sha256").update(`${normalizedEmail}:${String(code)}`).digest("hex");
+    user = await User.findOne({
+      email: normalizedEmail,
+      passwordResetCodeHash: codeHash,
+      passwordResetExpiresAt: { $gt: new Date() }
+    }).select("+passwordHash +passwordResetTokenHash +passwordResetCodeHash +passwordResetExpiresAt");
+  } else {
+    if (!token || typeof token !== "string" || token.length < 32) throw httpError(400, "Invalid reset token");
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    user = await User.findOne({
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: new Date() }
+    }).select("+passwordHash +passwordResetTokenHash +passwordResetCodeHash +passwordResetExpiresAt");
+  }
+  if (!user) throw httpError(400, "Reset token is invalid or expired");
+  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  user.passwordResetTokenHash = null;
+  user.passwordResetCodeHash = null;
+  user.passwordResetExpiresAt = null;
+  await user.save();
+  await Session.updateMany({ userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  return { reset: true };
+}
+
+function isStrongPassword(password) {
+  return typeof password === "string"
+    && password.length >= 12
+    && /[a-z]/.test(password)
+    && /[A-Z]/.test(password)
+    && /\d/.test(password)
+    && /[^A-Za-z0-9]/.test(password);
+}
+
+function isGoogleConfigured() {
+  return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+}
+
+function googleClient() {
+  if (!isGoogleConfigured()) throw httpError(503, "Google sign-in is not configured");
+  const backend = String(process.env.BACKEND_URL || "http://localhost:5001").split(",").map(value => value.trim()).filter(Boolean)[0];
+  return new OAuth2Client(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, `${backend}/api/auth/google/callback`);
+}
+
+async function beginGoogleSignIn(frontendOrigin) {
+  const returnOrigin = getFrontendUrl(frontendOrigin);
+  const state = jwt.sign({
+    purpose: "google-oauth",
+    nonce: crypto.randomBytes(24).toString("hex"),
+    returnOrigin
+  }, process.env.JWT_SECRET, { issuer: "gallerio", algorithm: "HS256", expiresIn: "10m" });
+  return googleClient().generateAuthUrl({
+    access_type: "offline",
+    prompt: "select_account",
+    scope: ["openid", "email", "profile"],
+    state
+  });
+}
+
+async function finishGoogleSignIn({ code, state }, res) {
+  if (!code || !state) throw httpError(400, "Invalid Google sign-in response");
+  let payload;
+  try {
+    payload = jwt.verify(state, process.env.JWT_SECRET, { issuer: "gallerio", algorithms: ["HS256"] });
+  } catch {
+    throw httpError(400, "Google sign-in state is invalid or expired");
+  }
+  if (payload.purpose !== "google-oauth") throw httpError(400, "Invalid Google sign-in state");
+
+  const client = googleClient();
+  const tokens = await client.getToken(code);
+  client.setCredentials(tokens.tokens);
+  const ticket = await client.verifyIdToken({
+    idToken: tokens.tokens.id_token,
+    audience: process.env.GOOGLE_CLIENT_ID
+  });
+  const googleUser = ticket.getPayload();
+  if (!googleUser?.sub || !googleUser.email || googleUser.email_verified !== true) {
+    throw httpError(401, "Google account could not be verified");
+  }
+
+  const normalizedEmail = googleUser.email.trim().toLowerCase();
+  let user = await User.findOne({ $or: [{ googleId: googleUser.sub }, { email: normalizedEmail }] }).select("+googleId");
+  if (!user) {
+    user = await User.create({
+      displayName: String(googleUser.name || normalizedEmail.split("@")[0]).trim().slice(0, 80),
+      email: normalizedEmail,
+      googleId: googleUser.sub,
+      emailVerifiedAt: new Date()
+    });
+  } else {
+    if (user.accountStatus !== "active") throw httpError(403, "Account is unavailable");
+    if (!user.googleId) user.googleId = googleUser.sub;
+    if (!user.emailVerifiedAt) user.emailVerifiedAt = new Date();
+    await user.save();
+  }
+  await createAuthenticatedSession(user, res);
+  return {
+    user: { id: String(user._id), displayName: user.displayName, email: user.email },
+    returnOrigin: getFrontendOrigins().includes(payload.returnOrigin) ? payload.returnOrigin : getFrontendUrl()
+  };
+}
+
+module.exports = { setCsrfCookie, registerAccount, loginWithPassword, logout, currentUser, listSessions, revokeSession, changePassword, verifyEmail, resendVerification, requestPasswordReset, resetPassword, isStrongPassword, isGoogleConfigured, beginGoogleSignIn, finishGoogleSignIn };

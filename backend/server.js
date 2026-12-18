@@ -1,0 +1,49 @@
+require("dotenv").config();
+const app = require("./src/app");
+const { connectDatabase } = require("./src/config/database");
+const { ensureStorageDirectories } = require("./src/config/storage");
+const { purgeExpiredMedia } = require("./src/services/mediaTrash");
+const { purgeExpiredStories } = require("./src/services/storyCleanup");
+const { generatePhotoWraps } = require("./src/services/photoWraps");
+const { sendConfiguredReminders } = require("./src/services/emailReminders");
+
+const port = Number(process.env.PORT || 5001);
+
+async function start() {
+  if (!process.env.JWT_SECRET || Buffer.byteLength(process.env.JWT_SECRET, "utf8") < 32) {
+    throw new Error("JWT_SECRET must be at least 32 bytes");
+  }
+  ensureStorageDirectories();
+  await connectDatabase();
+  await Promise.all([purgeExpiredMedia(), purgeExpiredStories()]);
+  const purgeTimer = setInterval(() => {
+    Promise.all([purgeExpiredMedia(), purgeExpiredStories()])
+      .catch(error => console.error("Scheduled media and story purge failed", error.name || "Error"));
+  }, 60 * 60 * 1000);
+  purgeTimer.unref();
+  const runDailyJobs = async () => {
+    try {
+      const count = await generatePhotoWraps();
+      if (count) console.log(`Generated ${count} Photo Wrap(s)`);
+    } catch (error) {
+      console.error("Scheduled Photo Wrap generation failed", error.name || "Error");
+    }
+    try {
+      const sent = await sendConfiguredReminders();
+      if (sent.activityDigests || sent.inactivityReminders) {
+        console.log(`Sent ${sent.activityDigests} activity digest(s) and ${sent.inactivityReminders} inactivity reminder(s)`);
+      }
+    } catch (error) {
+      console.error("Scheduled email reminders failed", error.name || "Error");
+    }
+  };
+  void runDailyJobs();
+  const dailyTimer = setInterval(() => void runDailyJobs(), 24 * 60 * 60 * 1000);
+  dailyTimer.unref();
+  app.listen(port, () => console.log(`Gallerio API listening on port ${port}`));
+}
+
+start().catch((error) => {
+  console.error("Failed to start server", error.name || "Error");
+  process.exit(1);
+});
