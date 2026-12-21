@@ -15,9 +15,9 @@ Set `VITE_SITE_URL` to the public frontend origin when building the frontend (fo
 
 ## Render backend Docker service
 
-The backend image uses `npm ci`, which requires both `backend/package.json` and the committed `backend/package-lock.json` in its Docker build context. In Render, set the backend service's **Root Directory** to `backend`, **Dockerfile Path** to `Dockerfile`, and **Docker Context Directory** to `.`. If the context omits the lockfile, the image build must fail rather than install an unlocked dependency tree.
+The backend image uses the repository root as its Docker build context and copies `backend/package.json` and `backend/package-lock.json` explicitly. In Render, leave **Root Directory** at the repository root, set **Dockerfile Path** to `backend/Dockerfile`, and **Docker Context Directory** to `.`. Do not set the root directory to `backend`; the Dockerfile paths are relative to the repository root.
 
-The error `npm ci can only install with an existing package-lock.json` means the Docker build context used by Render did not contain the lockfile. Confirm the deploy is using a commit that includes `backend/package-lock.json`; the frontend `VITE_API_PROXY_TARGET` setting does not affect backend image installation.
+If Docker reports `/package.json` missing, the Docker context and Dockerfile paths do not match. If `npm ci` reports a missing lockfile, confirm the deploy is using a commit that includes `backend/package-lock.json`. The frontend `VITE_API_PROXY_TARGET` setting does not affect backend image installation.
 
 ## Tests
 

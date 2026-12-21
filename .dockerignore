@@ -1,0 +1,11 @@
+.git
+.gitignore
+**/node_modules
+**/.env
+**/.env.*
+**/*.log
+frontend
+backend/.dockerignore
+backend/backend
+backend/private-uploads
+backend/tests
