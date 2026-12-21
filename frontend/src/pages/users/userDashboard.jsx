@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, chatImageUrl, mediaUrl, profilePhotoUrl, storyImageUrl, uploadWithProgress } from "../../api";
+import { API_BASE, api, chatImageUrl, mediaUrl, profilePhotoUrl, storyImageUrl, uploadWithProgress } from "../../api";
 import CirclesView from "./CirclesView";
 
 const navigation = [
@@ -54,6 +54,293 @@ function Dialog({ title, onClose, children, wide = false }) {
       {children}
     </section>
   </div>;
+}
+
+function base64UrlToBytes(value) {
+  const padding = "=".repeat((4 - value.length % 4) % 4);
+  const decoded = atob(value.replace(/-/g, "+").replace(/_/g, "/") + padding);
+  return Uint8Array.from(decoded, character => character.charCodeAt(0));
+}
+
+function PushNotificationControl() {
+  const supported = typeof window !== "undefined" && "Notification" in window
+    && "serviceWorker" in navigator && "PushManager" in window;
+  const [status, setStatus] = useState({ configured: false, subscribed: false });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!supported) return undefined;
+    let active = true;
+    api("/api/notifications/push/status")
+      .then(result => { if (active) setStatus(result); })
+      .catch(reason => { if (active) setError(reason.message); });
+    return () => { active = false; };
+  }, [supported]);
+
+  async function toggleSubscription() {
+    setBusy(true);
+    setError("");
+    try {
+      const registration = await navigator.serviceWorker.register("/sw.js");
+      const current = await registration.pushManager.getSubscription();
+      if (current && status.subscribed) {
+        await api("/api/notifications/push/subscription", {
+          method: "DELETE",
+          body: JSON.stringify({ endpoint: current.endpoint })
+        });
+        await current.unsubscribe();
+        setStatus(previous => ({ ...previous, subscribed: false }));
+      } else {
+        const permission = await Notification.requestPermission();
+        if (permission !== "granted") throw new Error("Allow notifications in your browser to enable push alerts.");
+        const { publicKey } = await api("/api/notifications/push/public-key");
+        const subscription = current || await registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: base64UrlToBytes(publicKey)
+          });
+        try {
+          await api("/api/notifications/push/subscription", {
+            method: "POST",
+            body: JSON.stringify(subscription.toJSON())
+          });
+        } catch (reason) {
+          if (!current) await subscription.unsubscribe();
+          throw reason;
+        }
+        setStatus(previous => ({ ...previous, subscribed: true }));
+      }
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!supported) return <p className="muted-copy">This browser does not support push notifications.</p>;
+  return <div className="push-notification-control">
+    <div><strong>Browser push notifications</strong><small>Get alerts when Gallerio is not open.</small></div>
+    {!status.configured
+      ? <span className="muted-copy">Not configured on this server</span>
+      : <button className="secondary-button" type="button" disabled={busy} onClick={() => void toggleSubscription()}>
+        {busy ? "Updating…" : status.subscribed ? "Turn off" : "Turn on"}
+      </button>}
+    {error && <small className="form-error" role="alert">{error}</small>}
+  </div>;
+}
+
+function VoiceCommentComposer({ albumId, assetId, onComment, onError }) {
+  const [body, setBody] = useState("");
+  const [recording, setRecording] = useState(false);
+  const [audioBlob, setAudioBlob] = useState(null);
+  const [audioUrl, setAudioUrl] = useState("");
+  const [sending, setSending] = useState(false);
+  const recorder = useRef(null);
+  const stream = useRef(null);
+
+  useEffect(() => () => {
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+  }, [audioUrl]);
+
+  useEffect(() => () => {
+    if (recorder.current?.state === "recording") recorder.current.stop();
+    stream.current?.getTracks().forEach(track => track.stop());
+  }, []);
+
+  async function startRecording() {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+        throw new Error("Voice recording is not supported by this browser.");
+      }
+      const capture = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.current = capture;
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
+        .find(type => MediaRecorder.isTypeSupported(type));
+      const recordingSession = mimeType ? new MediaRecorder(capture, { mimeType }) : new MediaRecorder(capture);
+      const chunks = [];
+      recordingSession.addEventListener("dataavailable", event => {
+        if (event.data.size) chunks.push(event.data);
+      });
+      recordingSession.addEventListener("stop", () => {
+        const recordingBlob = new Blob(chunks, { type: recordingSession.mimeType || "audio/webm" });
+        setAudioBlob(recordingBlob);
+        setAudioUrl(URL.createObjectURL(recordingBlob));
+        capture.getTracks().forEach(track => track.stop());
+        stream.current = null;
+        recorder.current = null;
+        setRecording(false);
+      }, { once: true });
+      recordingSession.start();
+      recorder.current = recordingSession;
+      setAudioBlob(null);
+      setAudioUrl("");
+      setRecording(true);
+    } catch (reason) {
+      stream.current?.getTracks().forEach(track => track.stop());
+      stream.current = null;
+      onError(reason.message);
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    if (!body.trim() && !audioBlob) return;
+    if (audioBlob?.size > 10 * 1024 * 1024) {
+      onError("Voice comments must be 10 MB or smaller. Record a shorter clip.");
+      return;
+    }
+    const form = new FormData();
+    form.append("assetId", assetId);
+    if (body.trim()) form.append("body", body.trim());
+    if (audioBlob) {
+      const extension = audioBlob.type.startsWith("audio/ogg") ? "ogg"
+        : audioBlob.type.startsWith("audio/mp4") ? "m4a"
+          : audioBlob.type.startsWith("audio/mpeg") ? "mp3"
+            : audioBlob.type.startsWith("audio/wav") ? "wav" : "webm";
+      form.append("audio", audioBlob, `voice-comment.${extension}`);
+    }
+    setSending(true);
+    try {
+      const result = await api(`/api/albums/${albumId}/comments`, { method: "POST", body: form });
+      onComment(result.comment);
+      setBody("");
+      setAudioBlob(null);
+      setAudioUrl("");
+    } catch (reason) {
+      onError(reason.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return <form className="voice-comment-form" onSubmit={submit}>
+    <label className="sr-only" htmlFor="photo-comment">Add a comment</label>
+    <input id="photo-comment" value={body} maxLength={1000} placeholder="Add a comment" onChange={event => setBody(event.target.value)} />
+    <button className="secondary-button" type="button" disabled={sending} onClick={() => {
+      if (recording && recorder.current?.state === "recording") recorder.current.stop();
+      else void startRecording();
+    }}>{recording ? "Stop recording" : audioBlob ? "Record again" : "Record voice"}</button>
+    <button className="primary-button" type="submit" disabled={sending || (!body.trim() && !audioBlob) || recording}>
+      {sending ? "Posting…" : "Post"}
+    </button>
+    {audioUrl && <audio className="voice-comment-preview" controls src={audioUrl} />}
+  </form>;
+}
+
+function ImageEditorDialog({ asset, onClose }) {
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [sepia, setSepia] = useState(0);
+  const [zoom, setZoom] = useState(100);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const filter = `brightness(${brightness}%) contrast(${contrast}%) sepia(${sepia}%)`;
+  const canDownload = asset.canDownload !== false;
+
+  async function downloadEditedImage() {
+    setBusy(true);
+    setError("");
+    let bitmap;
+    try {
+      const response = await fetch(mediaUrl(asset.id, "content"), { credentials: "include" });
+      if (!response.ok) throw new Error(`Could not load this photograph (HTTP ${response.status})`);
+      bitmap = await createImageBitmap(await response.blob());
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Your browser could not prepare the edited image.");
+      context.filter = filter;
+      context.drawImage(bitmap, 0, 0);
+      const result = await new Promise((resolve, reject) => {
+        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Could not export the edited image.")), "image/webp", 0.92);
+      });
+      const url = URL.createObjectURL(result);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${asset.originalName.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]+/g, "_")}-edited.webp`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      bitmap?.close();
+      setBusy(false);
+    }
+  }
+
+  return <Dialog title={`View and edit ${asset.originalName}`} onClose={onClose} wide>
+    <p className="dialog-description">Compare the original and your adjustments. The original is never changed.</p>
+    <div className="image-editor-controls">
+      <label>Brightness <span>{brightness}%</span><input type="range" min="50" max="150" value={brightness} onChange={event => setBrightness(Number(event.target.value))} /></label>
+      <label>Contrast <span>{contrast}%</span><input type="range" min="50" max="200" value={contrast} onChange={event => setContrast(Number(event.target.value))} /></label>
+      <label>Sepia <span>{sepia}%</span><input type="range" min="0" max="100" value={sepia} onChange={event => setSepia(Number(event.target.value))} /></label>
+      <label>Zoom <span>{zoom}%</span><input type="range" min="50" max="200" value={zoom} onChange={event => setZoom(Number(event.target.value))} /></label>
+    </div>
+    <div className="image-editor-compare">
+      <figure><figcaption>Original</figcaption><div><img src={mediaUrl(asset.id, "content")} alt={`Original ${asset.originalName}`} style={{ transform: `scale(${zoom / 100})` }} /></div></figure>
+      <figure><figcaption>Edited preview</figcaption><div><img src={mediaUrl(asset.id, "content")} alt={`Edited ${asset.originalName}`} style={{ filter, transform: `scale(${zoom / 100})` }} /></div></figure>
+    </div>
+    {error && <div className="form-error" role="alert">{error}</div>}
+    <div className="album-dialog-actions">
+      <button className="secondary-button" type="button" onClick={() => { setBrightness(100); setContrast(100); setSepia(0); setZoom(100); }}>Reset</button>
+      <button className="primary-button" type="button" disabled={!canDownload || busy} onClick={() => void downloadEditedImage()}>
+        {busy ? "Preparing download…" : "Download edited image"}
+      </button>
+    </div>
+    {!canDownload && <small className="muted-copy">The album owner has not enabled downloads for this photograph.</small>}
+  </Dialog>;
+}
+
+const onboardingSteps = [
+  {
+    title: "Your private overview",
+    body: "The Overview is your starting point: see your recent photographs, albums, and activity in one place."
+  },
+  {
+    title: "Your photo library",
+    body: "Upload photographs to your private library. Open any image to zoom, compare edits, and download a copy."
+  },
+  {
+    title: "Albums you control",
+    body: "Group photographs into albums. Share with trusted contacts and choose whether they can comment or download."
+  },
+  {
+    title: "People and circles",
+    body: "Connect with people you trust, or make a private circle for the memories and conversations you share."
+  },
+  {
+    title: "Your alerts and privacy",
+    body: "Manage notifications, browser push, sharing permissions, and your account privacy whenever you need."
+  }
+];
+
+function OnboardingTour({ step, busy, onBack, onNext, onSkip }) {
+  const current = onboardingSteps[step];
+  return <Dialog title="A quick tour of Gallerio" onClose={() => { if (!busy) onSkip(); }} wide>
+    <div className="onboarding-tour" aria-live="polite">
+      <div className="onboarding-tour-progress">
+        <span>Step {step + 1} of {onboardingSteps.length}</span>
+        <div role="progressbar" aria-valuemin="1" aria-valuemax={onboardingSteps.length} aria-valuenow={step + 1}>
+          <span style={{ width: `${((step + 1) / onboardingSteps.length) * 100}%` }} />
+        </div>
+      </div>
+      <span className="material-symbols-outlined onboarding-tour-icon" aria-hidden="true">
+        {["home", "photo_library", "collections_bookmark", "diversity_3", "notifications"][step]}
+      </span>
+      <h3>{current.title}</h3>
+      <p>{current.body}</p>
+      <div className="album-dialog-actions onboarding-tour-actions">
+        <button className="link-button" type="button" disabled={busy} onClick={onSkip}>Skip tour</button>
+        <div>
+          <button className="secondary-button" type="button" disabled={busy || step === 0} onClick={onBack}>Back</button>
+          <button className="primary-button" type="button" disabled={busy} onClick={onNext}>
+            {busy ? "Saving…" : step === onboardingSteps.length - 1 ? "Finish tour" : "Next"}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Dialog>;
 }
 
 function UserAvatar({ userId, profilePhotoId, name, className = "" }) {
@@ -138,13 +425,15 @@ export default function UserDashboard({
   const [permissions, setPermissions] = useState([]);
   const [trash, setTrash] = useState([]);
   const [selectedAsset, setSelectedAsset] = useState(null);
+  const [imageEditorAsset, setImageEditorAsset] = useState(null);
   const [reaction, setReaction] = useState(null);
   const [comments, setComments] = useState([]);
-  const [commentText, setCommentText] = useState("");
   const [albumDetail, setAlbumDetail] = useState(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
+  const [tourStep, setTourStep] = useState(user.onboardingTourPending ? 0 : null);
+  const [tourSaving, setTourSaving] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
@@ -412,7 +701,6 @@ export default function UserDashboard({
     setSelectedAsset({ ...asset, id: assetId, owned });
     setReaction(null);
     setComments([]);
-    setCommentText("");
     setError("");
     try {
       const [details, likes] = await Promise.all([
@@ -560,21 +848,6 @@ export default function UserDashboard({
     }
   }
 
-  async function addComment(event) {
-    event.preventDefault();
-    if (!selectedAsset?.albumId || !commentText.trim()) return;
-    try {
-      const result = await api(`/api/albums/${selectedAsset.albumId}/comments`, {
-        method: "POST",
-        body: JSON.stringify({ assetId: selectedAsset.id, body: commentText.trim() })
-      });
-      setComments(current => [...current, result.comment]);
-      setCommentText("");
-    } catch (reason) {
-      setError(reason.message);
-    }
-  }
-
   async function deleteComment(comment) {
     if (!selectedAsset?.albumId || !window.confirm("Delete this comment?")) return;
     try {
@@ -635,6 +908,7 @@ export default function UserDashboard({
       setModal("");
       setAlbumForm({ name: "", description: "", type: "private" });
       navigate("albums");
+      if (activeView === "albums") await loadViewData("albums", "", 1);
       setSuccess("Album created.");
     } catch (reason) {
       setError(reason.message);
@@ -1062,6 +1336,28 @@ export default function UserDashboard({
     }
   }
 
+  async function completeOnboardingTour() {
+    if (tourStep === null || tourSaving) return;
+    setTourSaving(true);
+    try {
+      await api("/api/users/me/onboarding-tour/complete", { method: "POST", body: "{}" });
+      setTourStep(null);
+      await onUserUpdated?.();
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setTourSaving(false);
+    }
+  }
+
+  function advanceOnboardingTour() {
+    if (tourStep === onboardingSteps.length - 1) {
+      void completeOnboardingTour();
+    } else {
+      setTourStep(current => current === null ? 0 : current + 1);
+    }
+  }
+
   const filteredOwnedAlbums = activeView === "albums" ? filteredAlbums : albums.owned;
   const currentHeading = activeView === "overview" ? `Good morning, ${name}` : activeTitle;
   const photoGrid = <PhotoGrid items={media} onSelect={asset => void selectPhoto(asset, asset.owned ?? (activeView === "library" || activeView === "overview"))} emptyText={searchTerm ? "No photographs match your search." : "Your library is ready. Upload your first photograph to begin."} />;
@@ -1070,7 +1366,7 @@ export default function UserDashboard({
     {mobileNavOpen && <button className="mobile-menu-backdrop" type="button" aria-label="Dismiss navigation overlay" onClick={() => setMobileNavOpen(false)} />}
     <aside className={`sidebar${mobileNavOpen ? " is-open" : ""}`} id="user-sidebar">
       <div>
-        <div className="brand"><div className="brand-icon"><span className="material-symbols-outlined">photo_camera</span></div><div><strong>Gallerio</strong><small>Private memory vault</small></div></div>
+        <div className="brand"><div className="brand-icon"><img src="/favicon-96x96.png" alt="" /></div><div><strong>Gallerio</strong><small>Private memory vault</small></div></div>
         <nav aria-label="Main navigation">
           {navigation.map(item => <button
             type="button"
@@ -1095,7 +1391,7 @@ export default function UserDashboard({
         <button className="mobile-menu-toggle" type="button" aria-label={mobileNavOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={mobileNavOpen} aria-controls="user-sidebar" onClick={() => setMobileNavOpen(value => !value)}>
           <span className="material-symbols-outlined">{mobileNavOpen ? "close" : "menu"}</span>
         </button>
-        <div className="mobile-brand">Gallerio</div>
+        <div className="mobile-brand"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div>
         <form className="search" role="search" onSubmit={event => {
           event.preventDefault();
           setMediaPage(1);
@@ -1308,6 +1604,7 @@ export default function UserDashboard({
                 {reaction?.liked ? "Liked" : "Like"}{reaction ? ` · ${reaction.count}` : ""}
               </button>
               {selectedAsset.canDownload !== false && <a className="secondary-button" href={mediaUrl(selectedAsset.id, "download")}>Download</a>}
+              <button className="secondary-button" type="button" onClick={() => setImageEditorAsset(selectedAsset)}>View &amp; edit</button>
               <button className="secondary-button" type="button" onClick={() => void openChatFromPhoto()}><span className="material-symbols-outlined">chat</span>Chat</button>
               {selectedAsset.owned && activeView !== "trash" && <button className="danger-button" type="button" onClick={() => void movePhotoToTrash(selectedAsset)}>Move to trash</button>}
               {!selectedAsset.owned && selectedAsset.albumOwner && selectedAsset.albumItemId && <button className="danger-button" type="button" onClick={() => void removePhotoFromAlbum(selectedAsset)}>Remove from album</button>}
@@ -1316,14 +1613,17 @@ export default function UserDashboard({
               <h3>Comments</h3>
               {comments.map(comment => <article className="comment-row" key={comment.id}>
                 <UserAvatar userId={comment.authorId} profilePhotoId={comment.authorPhotoId} name={comment.authorName} className="user-avatar-small" />
-                <div><strong>{comment.authorName}</strong><small>{comment.body}</small></div>
+                <div><strong>{comment.authorName}</strong>{comment.body && <small>{comment.body}</small>}
+                  {comment.audioUrl && <audio className="voice-comment-audio" controls preload="none" crossOrigin="use-credentials" src={`${API_BASE}${comment.audioUrl}`} />}
+                </div>
                 {(comment.authorId === user.id || selectedAsset.albumOwner) && <button type="button" className="text-button" onClick={() => void deleteComment(comment)}>Delete</button>}
               </article>)}
-              {selectedAsset.canComment && <form className="comment-form" onSubmit={addComment}>
-                <label className="sr-only" htmlFor="photo-comment">Add a comment</label>
-                <input id="photo-comment" value={commentText} maxLength={1000} placeholder="Add a comment" onChange={event => setCommentText(event.target.value)} />
-                <button className="primary-button" type="submit" disabled={!commentText.trim()}>Post</button>
-              </form>}
+              {selectedAsset.canComment && <VoiceCommentComposer
+                albumId={selectedAsset.albumId}
+                assetId={selectedAsset.id}
+                onComment={comment => setComments(current => [...current, comment])}
+                onError={setError}
+              />}
               {!comments.length && !selectedAsset.canComment && <small className="muted-copy">No comments yet.</small>}
             </section>}
           </> : <div className="inspector-empty">Select a photograph to view its private details.</div>}
@@ -1343,6 +1643,9 @@ export default function UserDashboard({
             <button className="danger-button" type="button" onClick={() => void deleteAlbum()}>Delete album</button>
           </>}
           {!albumDetail.owned && <button className="danger-button" type="button" onClick={() => void leaveAlbum(albumDetail.album)}>Leave album</button>}
+          {(albumDetail.owned || albumDetail.permissions?.download) && <a className="secondary-button" href={`${API_BASE}/api/albums/${albumDetail.album.id}/download`}>
+            <span className="material-symbols-outlined">download</span>Download whole album
+          </a>}
           {(albumDetail.owned || albumDetail.permissions?.upload) && <button className="primary-button" type="button" onClick={() => fileInput.current?.click()}><span className="material-symbols-outlined">add_photo_alternate</span>Upload photos</button>}
         </div>
         <PhotoGrid
@@ -1356,7 +1659,10 @@ export default function UserDashboard({
             canComment: albumDetail.owned || albumDetail.permissions?.comment === true,
             albumOwner: albumDetail.owned
           }))}
-          onSelect={asset => void selectPhoto(asset, asset.owned)}
+          onSelect={asset => {
+            void selectPhoto(asset, asset.owned);
+            setImageEditorAsset(asset);
+          }}
           emptyText="This album has no active photographs yet."
         />
         {albumDetail.total > 0 && <p className="album-pagination-status">Showing {albumDetail.items.length} of {albumDetail.total} photographs</p>}
@@ -1399,6 +1705,16 @@ export default function UserDashboard({
       <p className="dialog-description">{activePhotoWrap.photoCount} photograph{activePhotoWrap.photoCount === 1 ? "" : "s"} added from {formatDate(activePhotoWrap.startsAt)} through {formatDate(new Date(new Date(activePhotoWrap.endsAt).getTime() - 1))}.</p>
       <PhotoWrapGallery wrap={activePhotoWrap} />
     </Dialog>}
+
+    {imageEditorAsset && <ImageEditorDialog asset={imageEditorAsset} onClose={() => setImageEditorAsset(null)} />}
+
+    {tourStep !== null && <OnboardingTour
+      step={tourStep}
+      busy={tourSaving}
+      onBack={() => setTourStep(current => current === null ? 0 : Math.max(0, current - 1))}
+      onNext={advanceOnboardingTour}
+      onSkip={() => void completeOnboardingTour()}
+    />}
 
     {modal === "create-album" && <Dialog title="Create an album" onClose={() => setModal("")}>
       <form className="dashboard-form" onSubmit={createAlbum}>
@@ -1978,6 +2294,7 @@ function NotificationsView({ notifications, onRead, onMarkAllRead }) {
   return <section className="dashboard-card">
     <div className="section-heading"><div><h2>Notifications</h2><span>{notifications.filter(item => !item.readAt).length} unread</span></div>
       <button className="link-button" type="button" onClick={onMarkAllRead} disabled={!notifications.some(item => !item.readAt)}>Mark all as read</button></div>
+    <PushNotificationControl />
     {notifications.length ? <div className="dashboard-list">{notifications.map(item => <button className={`notification-row${item.readAt ? "" : " unread"}`} type="button" key={item.id} onClick={() => onRead(item)}>
       <span className="material-symbols-outlined">{item.type === "album_shared" ? "folder_shared" : item.type === "connection" ? "group" : item.type === "photo_wrap" ? "auto_awesome" : "notifications"}</span>
       <span><strong>{item.title}</strong><small>{item.message}</small><small>{formatDate(item.createdAt)}</small></span>

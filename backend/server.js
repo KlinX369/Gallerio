@@ -6,14 +6,16 @@ const { purgeExpiredMedia } = require("./src/services/mediaTrash");
 const { purgeExpiredStories } = require("./src/services/storyCleanup");
 const { generatePhotoWraps } = require("./src/services/photoWraps");
 const { sendConfiguredReminders } = require("./src/services/emailReminders");
+const { initializePushNotifications } = require("./src/services/pushNotifications");
 
-const port = Number(process.env.PORT || 5001);
+const port = Number(process.env.PORT || 5000);
 
 async function start() {
   if (!process.env.JWT_SECRET || Buffer.byteLength(process.env.JWT_SECRET, "utf8") < 32) {
     throw new Error("JWT_SECRET must be at least 32 bytes");
   }
   ensureStorageDirectories();
+  await initializePushNotifications();
   await connectDatabase();
   await Promise.all([purgeExpiredMedia(), purgeExpiredStories()]);
   const purgeTimer = setInterval(() => {

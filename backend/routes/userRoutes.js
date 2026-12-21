@@ -62,6 +62,14 @@ router.patch("/me", asyncRoute(async (req, res) => {
   });
 }));
 
+router.post("/me/onboarding-tour/complete", asyncRoute(async (req, res) => {
+  await User.updateOne(
+    { _id: req.user._id, onboardingTourPending: true },
+    { $set: { onboardingTourPending: false } }
+  );
+  res.json({ completed: true });
+}));
+
 router.get("/:id/profile-photo", asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, "Profile photograph not found");
   const isSelf = String(req.user._id) === req.params.id;

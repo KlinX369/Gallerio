@@ -89,15 +89,19 @@ test("registration creates a user and returns without exposing verification secr
   const originalUserCreate = User.create;
   let savedVerificationHash;
   let savedVerificationExpiry;
+  let createdValues;
   User.exists = async () => false;
-  User.create = async values => ({
-    _id: "507f1f77bcf86cd799439011",
-    ...values,
-    async save() {
-      savedVerificationHash = this.verificationTokenHash;
-      savedVerificationExpiry = this.verificationExpiresAt;
-    }
-  });
+  User.create = async values => {
+    createdValues = values;
+    return {
+      _id: "507f1f77bcf86cd799439011",
+      ...values,
+      async save() {
+        savedVerificationHash = this.verificationTokenHash;
+        savedVerificationExpiry = this.verificationExpiresAt;
+      }
+    };
+  };
   try {
     const result = await authService.registerAccount({
       displayName: "Example Account",
@@ -106,6 +110,7 @@ test("registration creates a user and returns without exposing verification secr
     });
     assert.equal(result.email, "example@example.invalid");
     assert.equal(result.id, "507f1f77bcf86cd799439011");
+    assert.equal(createdValues.onboardingTourPending, true);
     assert.equal("verificationTokenHash" in result, false);
     assert.equal(typeof savedVerificationHash, "string");
     assert.equal(savedVerificationHash.length, 64);
@@ -115,6 +120,16 @@ test("registration creates a user and returns without exposing verification secr
     User.exists = originalUserExists;
     User.create = originalUserCreate;
   }
+});
+
+test("users without Google sign-in omit the sparse Google ID field", () => {
+  const { User } = require("../src/models");
+  const user = new User({
+    displayName: "Example Account",
+    email: "example@example.invalid",
+    passwordHash: "hashed-password"
+  });
+  assert.equal(user.googleId, undefined);
 });
 
 test("Google sign-in initiates an OAuth authorization redirect", async () => {

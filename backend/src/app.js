@@ -18,6 +18,7 @@ const photoWrapRoutes = require("../routes/photoWrapRoutes");
 const { csrfProtection } = require("../middlewares/csrfProtection");
 
 const app = express();
+if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
 app.disable("x-powered-by");
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(cors({

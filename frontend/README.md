@@ -1,16 +1,22 @@
-# React + Vite
+# Gallerio frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+## Local development
 
-Currently, two official plugins are available:
+1. Copy `.env.example` to `.env`.
+2. Leave `VITE_API_URL` empty so browser requests use the Vite `/api` proxy.
+3. Keep `VITE_API_PROXY_TARGET=http://localhost:5000`.
+4. Keep `VITE_SITE_URL=http://localhost:5173` for local metadata and start the backend and frontend with `npm run dev` in their respective folders.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+The backend's local port is `5000`; Vite uses `5173`. The backend still honors the `PORT` supplied by deployment platforms such as Render.
 
-## React Compiler
+## Deployment
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+For Vercel, set `VITE_API_URL` to the public Render API origin, for example `https://your-api.onrender.com` (no trailing slash). Configure the Render service's `BACKEND_URL` to its public API origin and `FRONTEND_ORIGINS` to the exact Vercel site origin. Configure Google OAuth's callback URL as `<BACKEND_URL>/api/auth/google/callback`.
 
-## Expanding the ESLint configuration
+The browser-facing API base variable is `VITE_API_URL`; `VITE_API_PROXY_TARGET` is only for local Vite development. Never place backend secrets in `VITE_*` variables.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Set `VITE_SITE_URL` to the final public HTTPS site origin before building for deployment. Docker Compose passes this value into the frontend build so canonical and social-preview URLs are absolute and point to the deployed site. The default `http://localhost:8080` is only for local Compose runs.
+
+## Checks
+
+Run `npm run lint` and `npm run build` in this folder. Backend API tests use isolated dummy data and mocked email delivery; they do not send mail or modify a deployed database.

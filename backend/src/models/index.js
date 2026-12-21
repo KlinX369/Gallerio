@@ -11,6 +11,7 @@ const userSchema = new mongoose.Schema({
   storageQuota: { type: Number, default: 5 * 1024 * 1024 * 1024 },
   storageUsed: { type: Number, default: 0 },
   emailVerifiedAt: { type: Date, default: null },
+  onboardingTourPending: { type: Boolean, default: false },
   emailPreferences: {
     activityDigest: { type: Boolean, default: false },
     inactivityReminder: { type: Boolean, default: false }
@@ -22,7 +23,7 @@ const userSchema = new mongoose.Schema({
   passwordResetTokenHash: { type: String, select: false, default: null },
   passwordResetExpiresAt: { type: Date, select: false, default: null },
   passwordResetCodeHash: { type: String, select: false, default: null },
-  googleId: { type: String, unique: true, sparse: true, select: false, default: null }
+  googleId: { type: String, unique: true, sparse: true, select: false }
 }, baseOptions);
 userSchema.index({ accountStatus: 1, "emailPreferences.activityDigest": 1 });
 userSchema.index({ accountStatus: 1, "emailPreferences.inactivityReminder": 1 });
@@ -175,7 +176,10 @@ const albumCommentSchema = new mongoose.Schema({
   albumId: { type: mongoose.Schema.Types.ObjectId, ref: "Album", required: true, index: true },
   assetId: { type: mongoose.Schema.Types.ObjectId, ref: "MediaAsset", required: true, index: true },
   authorId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
-  body: { type: String, required: true, trim: true, maxlength: 1000 }
+  body: { type: String, trim: true, maxlength: 1000, default: "" },
+  audioKey: { type: String, select: false, default: null },
+  audioMimeType: { type: String, default: null },
+  audioSize: { type: Number, default: null }
 }, baseOptions);
 
 const mediaLikeSchema = new mongoose.Schema({
@@ -249,6 +253,28 @@ const notificationSchema = new mongoose.Schema({
 }, baseOptions);
 notificationSchema.index({ userId: 1, type: 1, emailSentAt: 1, createdAt: 1 });
 
+const pushSubscriptionSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  endpoint: { type: String, required: true, unique: true, maxlength: 2048 },
+  keys: {
+    p256dh: { type: String, required: true, maxlength: 256 },
+    auth: { type: String, required: true, maxlength: 128 }
+  }
+}, baseOptions);
+pushSubscriptionSchema.index({ userId: 1, endpoint: 1 }, { unique: true });
+
+function queueNotificationPush(documents) {
+  for (const notification of documents || []) {
+    setImmediate(() => {
+      require("../services/pushNotifications").deliverNotificationPush(notification)
+        .catch(error => console.error("Could not deliver a push notification", error.name || "Error"));
+    });
+  }
+}
+
+notificationSchema.post("save", notification => queueNotificationPush([notification]));
+notificationSchema.post("insertMany", notifications => queueNotificationPush(notifications));
+
 const photoWrapSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
   period: { type: String, enum: ["weekly", "monthly"], required: true },
@@ -283,5 +309,6 @@ module.exports = {
   ConsentRecord: mongoose.models.ConsentRecord || mongoose.model("ConsentRecord", consentSchema),
   AuditLog: mongoose.models.AuditLog || mongoose.model("AuditLog", auditSchema),
   Notification: mongoose.models.Notification || mongoose.model("Notification", notificationSchema),
+  PushSubscription: mongoose.models.PushSubscription || mongoose.model("PushSubscription", pushSubscriptionSchema),
   PhotoWrap: mongoose.models.PhotoWrap || mongoose.model("PhotoWrap", photoWrapSchema)
 };

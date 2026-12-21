@@ -57,9 +57,9 @@ export default function ForgetPassword({ onLogin }) {
   }
 
   return <main className="auth-page"><section className="auth-frame recovery-frame">
-    <aside className="auth-art"><div className="auth-logo"><span className="brand-mark"><span className="material-symbols-outlined">photo_camera</span></span><span>Gallerio</span></div><div className="auth-art-copy"><span>ACCOUNT RECOVERY</span><h1>Return safely<br/>to your vault.</h1><p>Reset links and codes expire quickly and can be used only once.</p></div><div className="auth-art-foot"><span className="status-dot"/>Protected account recovery</div></aside>
+    <aside className="auth-art"><div className="auth-logo"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div><div className="auth-art-copy"><span>ACCOUNT RECOVERY</span><h1>Return safely<br/>to your vault.</h1><p>Reset links and codes expire quickly and can be used only once.</p></div><div className="auth-art-foot"><span className="status-dot"/>Protected account recovery</div></aside>
     <form className="auth-form recovery-form" onSubmit={step === "choose" ? sendReset : submitPassword}>
-      <div className="auth-mobile-logo">Gallerio</div>
+      <div className="auth-mobile-logo"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div>
       <header><span>Account recovery</span><h2>{step === "choose" ? "Reset password" : step === "reset-code" ? "Enter reset code" : "Choose new password"}</h2><p>{step === "choose" ? "Choose how you want to receive your reset instructions." : step === "reset-code" ? "Enter the six-digit code and a new password." : "Create a strong replacement password."}</p></header>
       {error && <div className="form-error" role="alert">{error}</div>}
       {success && <div className="form-success" role="status">{success}</div>}

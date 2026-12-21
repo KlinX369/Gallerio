@@ -27,7 +27,7 @@ async function removeStoredFile(storageKey) {
 
 function ensureStorageDirectories() {
   const root = getUploadDir();
-  for (const name of ["originals", "thumbnails", "processed", "temp"]) {
+  for (const name of ["originals", "thumbnails", "processed", "temp", "voice-comments"]) {
     fs.mkdirSync(path.join(root, name), { recursive: true, mode: 0o700 });
   }
   if (process.platform !== "win32") {

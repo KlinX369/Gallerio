@@ -1,0 +1,9 @@
+services:
+  backend:
+    environment:
+      BACKEND_URL: http://localhost:8081
+      FRONTEND_URL: http://localhost:8081
+      FRONTEND_ORIGINS: http://localhost:8081
+  frontend:
+    ports: !override
+      - "8081:80"

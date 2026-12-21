@@ -8,6 +8,7 @@ const path = require("path");
 const { requireAuth } = require("../middlewares/auth");
 const { MediaAsset, AlbumItem, AlbumComment, MediaLike, PhotoWrap, User, AuditLog } = require("../src/models");
 const { authorizeMediaAccess, authorizeAlbumAction } = require("../src/services/mediaAuthorization");
+const { deleteAlbumComments } = require("../src/services/albumVoiceComments");
 const { notifyAlbumViewers } = require("../src/services/albumActivityNotifications");
 const { normalizeImage } = require("../src/services/mediaProcessing");
 const { getUploadDir, resolveStorageKey, removeStoredFile, ensureStorageDirectories } = require("../src/config/storage");
@@ -120,7 +121,7 @@ async function saveUploadedFile(file, userId, albumId, caption, setAsProfilePhot
   } catch (error) {
     if (asset) {
       await AlbumItem.deleteMany({ assetId: asset._id });
-      await AlbumComment.deleteMany({ assetId: asset._id });
+      await deleteAlbumComments({ assetId: asset._id });
       await MediaLike.deleteMany({ assetId: asset._id });
       await MediaAsset.deleteOne({ _id: asset._id });
     }
@@ -229,7 +230,7 @@ router.delete("/:id/permanent", asyncRoute(async (req, res) => {
   const keys = new Set([asset.storageKey, asset.thumbnailKey, asset.processedKey].filter(Boolean));
   for (const key of keys) await removeStoredFile(key);
   await AlbumItem.deleteMany({ assetId: asset._id });
-  await AlbumComment.deleteMany({ assetId: asset._id });
+  await deleteAlbumComments({ assetId: asset._id });
   await PhotoWrap.updateMany({ mediaIds: asset._id }, { $pull: { mediaIds: asset._id } });
   const deleted = await MediaAsset.deleteOne({ _id: asset._id, deletedAt: { $ne: null } });
   if (!deleted.deletedCount) return res.status(204).end();

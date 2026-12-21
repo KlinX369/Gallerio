@@ -30,7 +30,12 @@ async function registerAccount({ displayName, email, password, invitationToken, 
   if (circleInvitationToken) await findPendingCircleInvitation(circleInvitationToken, normalizedEmail);
   if (await User.exists({ email: normalizedEmail })) throw httpError(409, "An account with this email already exists");
   const passwordHash = await bcrypt.hash(password, 12);
-  const user = await User.create({ displayName: String(displayName).trim(), email: normalizedEmail, passwordHash });
+  const user = await User.create({
+    displayName: String(displayName).trim(),
+    email: normalizedEmail,
+    passwordHash,
+    onboardingTourPending: true
+  });
   try {
     await issueEmailVerification(
       user,
@@ -80,6 +85,7 @@ async function currentUser(user) {
     accountStatus: user.accountStatus,
     storageUsed: user.storageUsed,
     storageQuota: user.storageQuota,
+    onboardingTourPending: user.onboardingTourPending === true,
     isAdmin: String(user.email).toLowerCase() === String(process.env.ADMIN_EMAIL || "").toLowerCase()
   };
 }
@@ -232,7 +238,7 @@ function isGoogleConfigured() {
 
 function googleClient() {
   if (!isGoogleConfigured()) throw httpError(503, "Google sign-in is not configured");
-  const backend = String(process.env.BACKEND_URL || "http://localhost:5001").split(",").map(value => value.trim()).filter(Boolean)[0];
+  const backend = String(process.env.BACKEND_URL || "http://localhost:5000").split(",").map(value => value.trim()).filter(Boolean)[0];
   return new OAuth2Client(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, `${backend}/api/auth/google/callback`);
 }
 
@@ -280,7 +286,8 @@ async function finishGoogleSignIn({ code, state }, res) {
       displayName: String(googleUser.name || normalizedEmail.split("@")[0]).trim().slice(0, 80),
       email: normalizedEmail,
       googleId: googleUser.sub,
-      emailVerifiedAt: new Date()
+      emailVerifiedAt: new Date(),
+      onboardingTourPending: true
     });
   } else {
     if (user.accountStatus !== "active") throw httpError(403, "Account is unavailable");

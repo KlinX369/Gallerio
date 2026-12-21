@@ -61,9 +61,9 @@ export default function Register({ onRegistered, onLogin, invitationToken, circl
   }
 
   return <main className="auth-page"><section className="auth-frame">
-    <aside className="auth-art"><div className="auth-logo"><span className="brand-mark"><span className="material-symbols-outlined">photo_camera</span></span><span>Gallerio</span></div><div className="auth-art-copy"><span>YOUR PRIVATE COLLECTION</span><h1>Preserve what<br/>matters most.</h1><p>Create albums, invite trusted people and share only what you choose.</p></div><div className="auth-art-foot"><span className="status-dot"/>Private by default</div></aside>
+    <aside className="auth-art"><div className="auth-logo"><img src="/web-app-manifest-192x192.png" alt="" /><span>Gallerio</span></div><div className="auth-art-copy"><span>YOUR PRIVATE COLLECTION</span><h1>Preserve what<br/>matters most.</h1><p>Create albums, invite trusted people and share only what you choose.</p></div><div className="auth-art-foot"><span className="status-dot"/>Private by default</div></aside>
     <form className="auth-form register-form" onSubmit={submit}>
-      <div className="auth-mobile-logo">Gallerio</div><header><span>Start your vault</span><h2>Create account</h2><p>Set up a private Gallerio profile.</p></header>
+      <div className="auth-mobile-logo"><img src="/web-app-manifest-192x192.png" alt="" /><span>Gallerio</span></div><header><span>Start your vault</span><h2>Create account</h2><p>Set up a private Gallerio profile.</p></header>
       {invitationToken && <div className="form-success" role="status">You have a trusted-contact invitation. Register using the invited email address; verification is required before acceptance.</div>}
       {circleInvitationToken && <div className="form-success" role="status">You have a private circle invitation. Register using the invited email address; verification is required before joining.</div>}
       {success && <div className="form-success" role="status">{success}</div>}

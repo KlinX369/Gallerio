@@ -1,5 +1,6 @@
-const { MediaAsset, AlbumItem, AlbumComment, MediaLike, PhotoWrap, User, AuditLog } = require("../models");
+const { MediaAsset, AlbumItem, MediaLike, PhotoWrap, User, AuditLog } = require("../models");
 const { removeStoredFile } = require("../config/storage");
+const { deleteAlbumComments } = require("./albumVoiceComments");
 
 async function purgeExpiredMedia() {
   const expired = await MediaAsset.find({
@@ -12,7 +13,7 @@ async function purgeExpiredMedia() {
     const keys = new Set([asset.storageKey, asset.thumbnailKey, asset.processedKey].filter(Boolean));
     for (const key of keys) await removeStoredFile(key);
     await AlbumItem.deleteMany({ assetId: asset._id });
-    await AlbumComment.deleteMany({ assetId: asset._id });
+    await deleteAlbumComments({ assetId: asset._id });
     await MediaLike.deleteMany({ assetId: asset._id });
     await PhotoWrap.updateMany({ mediaIds: asset._id }, { $pull: { mediaIds: asset._id } });
     const result = await MediaAsset.deleteOne({

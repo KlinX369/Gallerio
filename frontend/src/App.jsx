@@ -6,6 +6,7 @@ import Register from "./auth/Register";
 import ForgetPassword from "./auth/ForgetPassword";
 import UserDashboard from "./pages/users/userDashboard";
 import AdminDashboard from "./pages/admin/AdminDashboard";
+import LandingPage from "./pages/LandingPage";
 
 function getInvitationToken(hash) {
   if (hash.startsWith("#invite=")) return decodeURIComponent(hash.slice("#invite=".length));
@@ -46,6 +47,7 @@ export default function App() {
   const [authMode, setAuthMode] = useState(
     window.location.hash.startsWith("#register") ? "register"
       : window.location.hash.startsWith("#forgot") || window.location.hash.startsWith("#reset=") ? "forgot"
+      : !window.location.hash || ["#how", "#privacy", "#get-started"].includes(window.location.hash) ? "landing"
       : "login"
   );
 
@@ -130,6 +132,9 @@ export default function App() {
     <span className="material-symbols-outlined">{theme === "dark" ? "light_mode" : "dark_mode"}</span>
   </button>;
   if (!user) {
+    if (authMode === "landing") {
+      return <LandingPage onLogin={() => navigateAuth("login")} onRegister={() => navigateAuth("register")} />;
+    }
     const authPage = authMode === "register"
       ? <Register
         invitationToken={pendingInvite}

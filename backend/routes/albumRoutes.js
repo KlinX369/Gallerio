@@ -1,13 +1,46 @@
 const express = require("express");
 const mongoose = require("mongoose");
+const multer = require("multer");
+const crypto = require("crypto");
+const fs = require("fs");
 const { requireAuth } = require("../middlewares/auth");
 const { Album, AlbumMember, AlbumItem, AlbumComment, MediaAsset, AuditLog, ConsentRecord, Connection, Notification, User } = require("../src/models");
 const { authorizeAlbumAction } = require("../src/services/mediaAuthorization");
+const { deleteAlbumComments } = require("../src/services/albumVoiceComments");
+const { resolveStorageKey, removeStoredFile } = require("../src/config/storage");
 const { asyncRoute, httpError } = require("../utils/http");
 const { notifyAlbumViewers } = require("../src/services/albumActivityNotifications");
 
 const router = express.Router();
 router.use(requireAuth);
+
+const voiceMimeTypes = new Map([
+  ["audio/webm", "webm"],
+  ["audio/ogg", "ogg"],
+  ["audio/mp4", "m4a"],
+  ["audio/mpeg", "mp3"],
+  ["audio/wav", "wav"],
+  ["audio/x-wav", "wav"],
+  ["audio/aac", "aac"]
+]);
+const voiceUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter(req, file, callback) {
+    if (voiceMimeTypes.has(file.mimetype.split(";")[0].toLowerCase())) return callback(null, true);
+    callback(httpError(415, "Choose a supported audio recording"));
+  }
+});
+
+function parseVoiceComment(req, res, next) {
+  voiceUpload.single("audio")(req, res, error => {
+    if (error instanceof multer.MulterError) {
+      return next(httpError(error.code === "LIMIT_FILE_SIZE" ? 413 : 400, "Voice comment upload rejected"));
+    }
+    if (error) return next(error);
+    next();
+  });
+}
 
 router.post("/", asyncRoute(async (req, res) => {
   const name = String(req.body.name || "").trim();
@@ -109,6 +142,41 @@ router.get("/:id", asyncRoute(async (req, res) => {
   });
 }));
 
+router.get("/:id/download", asyncRoute(async (req, res) => {
+  const album = await authorizeAlbumAction({ userId: req.user._id, albumId: req.params.id, permission: "download" });
+  const { ZipArchive } = require("archiver");
+  const items = await AlbumItem.find({ albumId: album._id }).select("assetId").lean();
+  const assets = await MediaAsset.find({
+    _id: { $in: items.map(item => item.assetId) },
+    deletedAt: null
+  }).select("originalName +storageKey").lean();
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+  const usedNames = new Set();
+  res.set({
+    "Content-Type": "application/zip",
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(`${album.name}.zip`)}`,
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff"
+  });
+  archive.on("error", error => {
+    console.error("Could not create an album archive", error.name || "Error");
+    res.destroy(error);
+  });
+  archive.pipe(res);
+  assets.forEach((asset, index) => {
+    const parsedName = String(asset.originalName || `photograph-${index + 1}.webp`)
+      .split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, "_");
+    const name = `${String(index + 1).padStart(4, "0")}-${parsedName}`;
+    if (usedNames.has(name)) return;
+    usedNames.add(name);
+    archive.file(resolveStorageKey(asset.storageKey), { name });
+  });
+  void archive.finalize().catch(error => {
+    console.error("Could not finalize an album archive", error.name || "Error");
+    res.destroy(error);
+  });
+}));
+
 router.patch("/:id", asyncRoute(async (req, res) => {
   await authorizeAlbumAction({ userId: req.user._id, albumId: req.params.id, permission: "manage" });
   const album = await Album.findById(req.params.id);
@@ -129,7 +197,7 @@ router.patch("/:id", asyncRoute(async (req, res) => {
 router.delete("/:id", asyncRoute(async (req, res) => {
   await authorizeAlbumAction({ userId: req.user._id, albumId: req.params.id, permission: "manage" });
   await AlbumItem.deleteMany({ albumId: req.params.id });
-  await AlbumComment.deleteMany({ albumId: req.params.id });
+  await deleteAlbumComments({ albumId: req.params.id });
   await AlbumMember.deleteMany({ albumId: req.params.id });
   await Album.findByIdAndDelete(req.params.id);
   await AuditLog.create({ actorId: req.user._id, action: "album.deleted", resourceType: "Album", resourceId: req.params.id });
@@ -301,25 +369,49 @@ router.get("/:id/comments", asyncRoute(async (req, res) => {
       authorName: comment.authorId.displayName,
       authorPhotoId: comment.authorId.profilePhotoId ? String(comment.authorId.profilePhotoId) : null,
       body: comment.body,
+      audioMimeType: comment.audioMimeType || null,
+      audioUrl: comment.audioMimeType ? `/api/albums/${req.params.id}/comments/${comment._id}/audio` : null,
       createdAt: comment.createdAt
     }))
   });
 }));
 
-router.post("/:id/comments", asyncRoute(async (req, res) => {
+router.post("/:id/comments", parseVoiceComment, asyncRoute(async (req, res) => {
   await authorizeAlbumAction({ userId: req.user._id, albumId: req.params.id, permission: "comment" });
   if (!mongoose.isValidObjectId(req.body.assetId)) throw httpError(400, "A valid photograph id is required");
   const body = String(req.body.body || "").trim();
-  if (!body || body.length > 1000) throw httpError(400, "Comment must contain between 1 and 1000 characters");
+  if ((!body && !req.file) || body.length > 1000) throw httpError(400, "Add text or a voice recording to your comment");
   const item = await AlbumItem.findOne({ albumId: req.params.id, assetId: req.body.assetId })
     .populate({ path: "assetId", match: { deletedAt: null } });
   if (!item?.assetId) throw httpError(404, "Photograph not found in this album");
-  const comment = await AlbumComment.create({
-    albumId: req.params.id,
-    assetId: req.body.assetId,
-    authorId: req.user._id,
-    body
-  });
+  let audioKey = null;
+  let audioMimeType = null;
+  if (req.file) {
+    audioMimeType = req.file.mimetype.split(";")[0].toLowerCase();
+    audioKey = `voice-comments/${crypto.randomUUID()}.${voiceMimeTypes.get(audioMimeType)}`;
+    await fs.promises.writeFile(resolveStorageKey(audioKey), req.file.buffer, { mode: 0o600 });
+  }
+  let comment;
+  try {
+    comment = await AlbumComment.create({
+      albumId: req.params.id,
+      assetId: req.body.assetId,
+      authorId: req.user._id,
+      body,
+      audioKey,
+      audioMimeType,
+      audioSize: req.file?.size || null
+    });
+  } catch (error) {
+    if (audioKey) {
+      try {
+        await removeStoredFile(audioKey);
+      } catch (cleanupError) {
+        console.error("Could not clean up an incomplete voice comment", cleanupError.name || "Error");
+      }
+    }
+    throw error;
+  }
   await notifyAlbumViewers({
     albumId: req.params.id,
     actorId: req.user._id,
@@ -337,21 +429,42 @@ router.post("/:id/comments", asyncRoute(async (req, res) => {
       authorName: comment.authorId.displayName,
       authorPhotoId: comment.authorId.profilePhotoId ? String(comment.authorId.profilePhotoId) : null,
       body: comment.body,
+      audioMimeType: comment.audioMimeType || null,
+      audioUrl: comment.audioMimeType ? `/api/albums/${req.params.id}/comments/${comment._id}/audio` : null,
       createdAt: comment.createdAt
     }
+  });
+}));
+
+router.get("/:id/comments/:commentId/audio", asyncRoute(async (req, res, next) => {
+  await authorizeAlbumAction({ userId: req.user._id, albumId: req.params.id, permission: "view" });
+  if (!mongoose.isValidObjectId(req.params.commentId)) throw httpError(404, "Voice comment not found");
+  const query = AlbumComment.findOne({ _id: req.params.commentId, albumId: req.params.id });
+  const comment = await (typeof query.select === "function" ? query.select("+audioKey") : query);
+  if (!comment?.audioKey || !comment.audioMimeType) throw httpError(404, "Voice comment not found");
+  res.set({
+    "Content-Type": comment.audioMimeType,
+    "Content-Disposition": "inline",
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff"
+  });
+  res.sendFile(resolveStorageKey(comment.audioKey), error => {
+    if (error) next(error);
   });
 }));
 
 router.delete("/:id/comments/:commentId", asyncRoute(async (req, res) => {
   await authorizeAlbumAction({ userId: req.user._id, albumId: req.params.id, permission: "view" });
   if (!mongoose.isValidObjectId(req.params.commentId)) throw httpError(404, "Comment not found");
-  const comment = await AlbumComment.findOne({ _id: req.params.commentId, albumId: req.params.id });
+  const query = AlbumComment.findOne({ _id: req.params.commentId, albumId: req.params.id });
+  const comment = await (typeof query.select === "function" ? query.select("+audioKey") : query);
   if (!comment) throw httpError(404, "Comment not found");
   const album = await Album.findById(req.params.id).select("ownerId");
   if (String(comment.authorId) !== String(req.user._id) && String(album.ownerId) !== String(req.user._id)) {
     throw httpError(403, "Only the author or album owner may delete this comment");
   }
   await comment.deleteOne();
+  if (comment.audioKey) await removeStoredFile(comment.audioKey);
   res.status(204).end();
 }));
 
@@ -360,7 +473,7 @@ router.delete("/:id/items/:itemId", asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.itemId)) throw httpError(404, "Album item not found");
   const item = await AlbumItem.findOneAndDelete({ _id: req.params.itemId, albumId: req.params.id });
   if (!item) throw httpError(404, "Album item not found");
-  await AlbumComment.deleteMany({ albumId: req.params.id, assetId: item.assetId });
+  await deleteAlbumComments({ albumId: req.params.id, assetId: item.assetId });
   await AuditLog.create({ actorId: req.user._id, action: "album.item.removed", resourceType: "AlbumItem", resourceId: item._id });
   res.status(204).end();
 }));
