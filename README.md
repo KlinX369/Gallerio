@@ -26,3 +26,25 @@ If Docker reports `/package.json` missing, the Docker context and Dockerfile pat
 ## Tests
 
 Run `npm test` from `backend`, then `npm run lint` and `npm run build` from `frontend`.
+
+## Local mock workflow data
+
+The backend includes a repeatable, development-only dataset with 10 accounts, profile photographs, a shared album, contributor/viewer permissions, a contextual-image conversation, accepted contacts, a pending account invitation, and an unregistered-address invitation to cancel. The seed command refuses to run unless you explicitly confirm it and the Mongo database name contains `test`. It does not load `backend/.env` or delete existing data.
+
+With a local MongoDB available, run these commands from `backend` in PowerShell:
+
+```powershell
+$env:TEST_MONGODB_URI = "mongodb://127.0.0.1:27017/gallerio_test"
+$env:TEST_UPLOAD_DIR = Join-Path $env:TEMP "gallerio-mock-uploads"
+$env:MOCKDATA_CONFIRM = "YES"
+npm run seed:mockdata
+
+$env:MONGODB_URI = $env:TEST_MONGODB_URI
+$env:UPLOAD_DIR = $env:TEST_UPLOAD_DIR
+$env:JWT_SECRET = "local-only-gallerio-mock-secret-2026"
+npm start
+```
+
+In another terminal, run the frontend with its local API proxy enabled. Sign in with any `gallerio-mock-01@example.test` through `gallerio-mock-10@example.test` account; the password for all ten is `GallerioMock!2026`.
+
+Suggested workflow: sign in as account 08 and accept its pending invite; sign in as account 01 and share **Mock Shared Memories** with account 08; switch back to account 08 and verify the shared photos and profile pictures load; test account 02’s contributor upload/comment access and contextual-photo conversation; finally, sign in as account 01 and cancel the pending invite to `not-yet-registered@example.test`. The `.example.test` addresses are reserved and the seed data does not send email.

@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "node --watch server.js",
     "start": "node server.js",
+    "seed:mockdata": "node scripts/seedMockData.js",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
