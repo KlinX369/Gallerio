@@ -31,7 +31,6 @@ function hashWithoutParameter(parameter) {
 
 export default function App() {
   const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [theme, setTheme] = useState(() => {
     try {
       return window.localStorage.getItem("gallerio-theme") === "dark" ? "dark" : "light";
@@ -54,7 +53,6 @@ export default function App() {
   async function loadUser() {
     try { setUser(await api("/api/auth/me")); }
     catch { setUser(null); }
-    finally { setLoading(false); }
   }
 
   function navigateAuth(mode) {
@@ -121,7 +119,6 @@ export default function App() {
     return () => { active = false; };
   }, []);
 
-  if (loading) return <div className="app-loading">Loading Gallerio…</div>;
   const themeToggle = <button
     className="theme-toggle"
     type="button"

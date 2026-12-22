@@ -55,12 +55,12 @@ export default function Login({
   return <main className="auth-page">
     <section className="auth-frame">
       <aside className="auth-art">
-        <div className="auth-logo"><img src="/web-app-manifest-192x192.png" alt="" /><span>Gallerio</span></div>
+        <div className="auth-logo"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div>
         <div className="auth-art-copy"><span>PRIVATE MEMORY VAULT</span><h1>Keep moments.<br/>Choose who sees.</h1><p>Your photographs remain private until you decide to share them.</p></div>
         <div className="auth-art-foot"><span className="status-dot"/>Encrypted session protection</div>
       </aside>
       <form className="auth-form" onSubmit={submit}>
-        <div className="auth-mobile-logo"><img src="/web-app-manifest-192x192.png" alt="" /><span>Gallerio</span></div>
+        <div className="auth-mobile-logo"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div>
         <header><span>Welcome back</span><h2>Sign in</h2><p>Access your private photo vault.</p></header>
         {(authNotice || notice) && <div className="form-success dashboard-alert" role="status">{authNotice || notice}{authNotice && <button type="button" aria-label="Dismiss message" onClick={onDismissAuthNotice}><span className="material-symbols-outlined">close</span></button>}</div>}
         {(authError || error) && <div className="form-error dashboard-alert" role="alert">{authError || error}{authError && <button type="button" aria-label="Dismiss error" onClick={onDismissAuthError}><span className="material-symbols-outlined">close</span></button>}</div>}

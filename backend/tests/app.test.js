@@ -159,3 +159,102 @@ test("Google sign-in initiates an OAuth authorization redirect", async () => {
     }
   }
 });
+
+test("production authentication cookies work across separately hosted frontend and API origins", async () => {
+  const { User, Session } = require("../src/models");
+  const bcrypt = require("bcryptjs");
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousJwtSecret = process.env.JWT_SECRET;
+  const originalFindOne = User.findOne;
+  const originalSessionCreate = Session.create;
+  const passwordHash = await bcrypt.hash("SecurePassphrase12!", 4);
+  const cookies = {};
+  User.findOne = () => ({
+    select: async () => ({
+      _id: "507f1f77bcf86cd799439011",
+      displayName: "Example Account",
+      email: "example@example.invalid",
+      passwordHash,
+      accountStatus: "active"
+    })
+  });
+  Session.create = async () => ({});
+  process.env.NODE_ENV = "production";
+  process.env.JWT_SECRET = "test-jwt-secret-longer-than-thirty-two-bytes";
+  const response = { cookie: (name, value, options) => { cookies[name] = { value, options }; } };
+  try {
+    await authService.loginWithPassword({ email: "example@example.invalid", password: "SecurePassphrase12!" }, response);
+    authService.setCsrfCookie(response);
+    assert.equal(cookies.gallerio_session.options.sameSite, "none");
+    assert.equal(cookies.gallerio_session.options.secure, true);
+    assert.equal(cookies.gallerio_csrf.options.sameSite, "none");
+    assert.equal(cookies.gallerio_csrf.options.secure, true);
+  } finally {
+    User.findOne = originalFindOne;
+    Session.create = originalSessionCreate;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousJwtSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousJwtSecret;
+  }
+});
+
+test("Brevo sends reset and verification mail using its transactional email API", async () => {
+  const { sendEmail } = require("../utils/sendEmail");
+  const previousApiKey = process.env.BREVO_API_KEY;
+  const previousSender = process.env.BREVO_SENDER_EMAIL;
+  const previousFetch = global.fetch;
+  process.env.BREVO_API_KEY = "test-brevo-key";
+  process.env.BREVO_SENDER_EMAIL = "mail@example.invalid";
+  let requestUrl;
+  let requestOptions;
+  global.fetch = async (url, options) => {
+    requestUrl = url;
+    requestOptions = options;
+    return { ok: true, status: 201 };
+  };
+  try {
+    await sendEmail({
+      to: "recipient@example.invalid",
+      subject: "Reset your password",
+      text: "Your secure reset code is 123456"
+    });
+    assert.equal(requestUrl, "https://api.brevo.com/v3/smtp/email");
+    assert.equal(requestOptions.method, "POST");
+    assert.equal(requestOptions.headers["api-key"], "test-brevo-key");
+    assert.deepEqual(JSON.parse(requestOptions.body), {
+      sender: { name: "Gallerio", email: "mail@example.invalid" },
+      to: [{ email: "recipient@example.invalid" }],
+      subject: "Reset your password",
+      textContent: "Your secure reset code is 123456"
+    });
+  } finally {
+    global.fetch = previousFetch;
+    if (previousApiKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = previousApiKey;
+    if (previousSender === undefined) delete process.env.BREVO_SENDER_EMAIL;
+    else process.env.BREVO_SENDER_EMAIL = previousSender;
+  }
+});
+
+test("Brevo delivery failures are surfaced to auth callers", async () => {
+  const { sendEmail } = require("../utils/sendEmail");
+  const previousApiKey = process.env.BREVO_API_KEY;
+  const previousSender = process.env.BREVO_SENDER_EMAIL;
+  const previousFetch = global.fetch;
+  process.env.BREVO_API_KEY = "test-brevo-key";
+  process.env.BREVO_SENDER_EMAIL = "mail@example.invalid";
+  global.fetch = async () => ({ ok: false, status: 401 });
+  try {
+    await assert.rejects(
+      () => sendEmail({ to: "recipient@example.invalid", subject: "Reset", text: "Reset instructions" }),
+      error => error.status === 503 && /Brevo email delivery failed/.test(error.message)
+    );
+  } finally {
+    global.fetch = previousFetch;
+    if (previousApiKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = previousApiKey;
+    if (previousSender === undefined) delete process.env.BREVO_SENDER_EMAIL;
+    else process.env.BREVO_SENDER_EMAIL = previousSender;
+  }
+});

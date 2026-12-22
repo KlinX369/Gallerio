@@ -11,12 +11,13 @@ const { findPendingCircleInvitation, acceptCircleInvitation } = require("../src/
 
 function cookieOptions(maxAge) {
   const production = process.env.NODE_ENV === "production";
-  return { httpOnly: true, secure: production, sameSite: production ? "strict" : "lax", maxAge, path: "/" };
+  return { httpOnly: true, secure: production, sameSite: production ? "none" : "lax", maxAge, path: "/" };
 }
 
 function setCsrfCookie(res) {
   const token = crypto.randomBytes(32).toString("hex");
-  res.cookie("gallerio_csrf", token, { httpOnly: false, secure: process.env.NODE_ENV === "production", sameSite: process.env.NODE_ENV === "production" ? "strict" : "lax", path: "/" });
+  const production = process.env.NODE_ENV === "production";
+  res.cookie("gallerio_csrf", token, { httpOnly: false, secure: production, sameSite: production ? "none" : "lax", path: "/" });
   return token;
 }
 

@@ -11,6 +11,8 @@ The Compose stack keeps MongoDB records and uploaded media in the named `mongo-d
 
 For a public deployment, configure `BACKEND_URL`, `FRONTEND_URL`, and `FRONTEND_ORIGINS` for the public site/API origins and terminate HTTPS at the deployment's reverse proxy. Browser push and microphone recording require a secure context (HTTPS, or localhost).
 
+For transactional email on Render, configure `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` on the backend service. Production session and CSRF cookies are secure and use `SameSite=None` so the frontend can authenticate against a separately hosted API.
+
 Set `VITE_SITE_URL` to the public frontend origin when building the frontend (for Docker Compose, provide it in the shell or a root `.env` file). It is used in canonical and social-sharing metadata; the default `http://localhost:8080` is only suitable for local Compose testing.
 
 ## Render backend Docker service

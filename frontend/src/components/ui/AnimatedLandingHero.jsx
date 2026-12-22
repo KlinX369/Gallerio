@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import "./AnimatedLandingHero.css";
 
-const logo = "/web-app-manifest-512x512.png";
+const logo = "/favicon-96x96.png";
 
 export default function AnimatedLandingHero({ onLogin, onRegister }) {
   const [night, setNight] = useState(false);
@@ -66,7 +66,6 @@ export default function AnimatedLandingHero({ onLogin, onRegister }) {
       <div className="landing-orb" />
       <div className="landing-horizon landing-horizon-back" />
       <div className="landing-horizon landing-horizon-front" />
-      <div className="landing-grain" />
     </div>
     <header className="landing-header">
       <a className="landing-brand" href="#" aria-label="Gallerio home">
@@ -102,7 +101,7 @@ export default function AnimatedLandingHero({ onLogin, onRegister }) {
             <span className="landing-card-line short" />
           </div>
           <div className="landing-memory-card landing-memory-card-front">
-            <img className="landing-memory-photo" src="/landing-portrait.png" alt="" />
+            <img className="landing-memory-photo" src="/landing-portrait.png" alt="" width="287" height="437" decoding="async" fetchPriority="high" />
             <span className="landing-card-label">YOUR MEMORIES</span>
             <span className="landing-card-rule" />
             <span className="landing-card-note">Kept close.<br />Shared with care.</span>
