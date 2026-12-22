@@ -19,6 +19,7 @@ test("private image responses revalidate in the browser without resending image 
     sessionFindOne: Session.findOne,
     userFindById: User.findById,
     uploadDir: process.env.UPLOAD_DIR,
+    frontendOrigins: process.env.FRONTEND_ORIGINS,
     jwtSecret: process.env.JWT_SECRET
   };
   const userId = "507f1f77bcf86cd799439011";
@@ -28,6 +29,7 @@ test("private image responses revalidate in the browser without resending image 
   fs.mkdirSync(path.dirname(thumbnailPath), { recursive: true });
   fs.writeFileSync(thumbnailPath, Buffer.from("private-image-bytes"));
   process.env.UPLOAD_DIR = uploadDir;
+  process.env.FRONTEND_ORIGINS = "https://gallerio-rosy.vercel.app";
   process.env.JWT_SECRET = "test-jwt-secret-longer-than-thirty-two-bytes";
   User.findById = async () => ({ _id: userId, accountStatus: "active" });
   Session.findOne = async () => ({ _id: "session" });
@@ -46,14 +48,18 @@ test("private image responses revalidate in the browser without resending image 
   try {
     const first = await request(app)
       .get(`/api/media/${assetId}/thumbnail`)
+      .set("Origin", "https://gallerio-rosy.vercel.app")
       .set("Cookie", authCookie(userId, process.env.JWT_SECRET));
     assert.equal(first.status, 200);
     assert.match(first.headers["cache-control"], /private/);
     assert.match(first.headers["cache-control"], /no-cache/);
+    assert.equal(first.headers["access-control-allow-origin"], "https://gallerio-rosy.vercel.app");
+    assert.equal(first.headers["access-control-allow-credentials"], "true");
     assert.ok(first.headers.etag);
 
     const second = await request(app)
       .get(`/api/media/${assetId}/thumbnail`)
+      .set("Origin", "https://gallerio-rosy.vercel.app")
       .set("Cookie", authCookie(userId, process.env.JWT_SECRET))
       .set("If-None-Match", first.headers.etag);
     assert.equal(second.status, 304);
@@ -63,6 +69,8 @@ test("private image responses revalidate in the browser without resending image 
     User.findById = originals.userFindById;
     if (originals.uploadDir === undefined) delete process.env.UPLOAD_DIR;
     else process.env.UPLOAD_DIR = originals.uploadDir;
+    if (originals.frontendOrigins === undefined) delete process.env.FRONTEND_ORIGINS;
+    else process.env.FRONTEND_ORIGINS = originals.frontendOrigins;
     if (originals.jwtSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = originals.jwtSecret;
     fs.rmSync(uploadDir, { recursive: true, force: true });

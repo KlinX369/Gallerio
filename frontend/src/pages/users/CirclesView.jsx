@@ -108,7 +108,7 @@ function MomentReplies({ circleId, moment, userId, isOwner }) {
             {(reply.author.userId === userId || isOwner) && <button className="circle-moment-delete" type="button" aria-label="Delete reply" disabled={busy} onClick={() => void deleteReply(reply)}><span className="material-symbols-outlined">delete</span></button>}
           </header>
           {reply.text && <p>{reply.text}</p>}
-          {reply.media.length > 0 && <div className={`circle-reply-images ${reply.media.length === 1 ? "single" : ""}`}>{reply.media.map(photo => <img key={photo.id} src={mediaUrl(photo.id, "content")} alt={photo.originalName || "Reply photograph"} loading="lazy" decoding="async" />)}</div>}
+          {reply.media.length > 0 && <div className={`circle-reply-images ${reply.media.length === 1 ? "single" : ""}`}>{reply.media.map(photo => <img key={photo.id} crossOrigin="use-credentials" src={mediaUrl(photo.id, "content")} alt={photo.originalName || "Reply photograph"} loading="lazy" decoding="async" />)}</div>}
         </article>)}</div>
           : <p className="muted-copy">No replies yet. Add one below.</p>}
       <form className="circle-reply-form" onSubmit={submitReply}>
@@ -504,7 +504,7 @@ export default function CirclesView({ user, invitationToken, onInvitationHandled
             </header>
             {moment.text && <p className="circle-moment-text">{moment.text}</p>}
             {moment.dailyPrompt && <div className="circle-moment-prompt-reference"><span>Prompt: </span>{moment.dailyPrompt.text}</div>}
-            {moment.media.length > 0 && <div className={`circle-moment-media ${moment.media.length === 1 ? "single" : ""}`}>{moment.media.map(photo => <img key={photo.id} src={mediaUrl(photo.id, "content")} alt={photo.originalName || "Circle Moment photograph"} loading="lazy" decoding="async" />)}</div>}
+            {moment.media.length > 0 && <div className={`circle-moment-media ${moment.media.length === 1 ? "single" : ""}`}>{moment.media.map(photo => <img key={photo.id} crossOrigin="use-credentials" src={mediaUrl(photo.id, "content")} alt={photo.originalName || "Circle Moment photograph"} loading="lazy" decoding="async" />)}</div>}
             <MomentReplies circleId={selectedCircle.id} moment={moment} userId={user.id} isOwner={selectedCircle.role === "owner"} />
           </article>)}</div>
           : <div className="circle-empty-moments"><span className="material-symbols-outlined">photo_library</span><h3>Start your circle’s story</h3><p>Share a thought or a photograph. Only accepted members can see Moments in this circle.</p></div>}

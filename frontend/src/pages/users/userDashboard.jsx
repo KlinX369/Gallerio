@@ -278,8 +278,8 @@ function ImageEditorDialog({ asset, onClose }) {
       <label>Zoom <span>{zoom}%</span><input type="range" min="50" max="200" value={zoom} onChange={event => setZoom(Number(event.target.value))} /></label>
     </div>
     <div className="image-editor-compare">
-      <figure><figcaption>Original</figcaption><div><img src={mediaUrl(asset.id, "content")} alt={`Original ${asset.originalName}`} style={{ transform: `scale(${zoom / 100})` }} /></div></figure>
-      <figure><figcaption>Edited preview</figcaption><div><img src={mediaUrl(asset.id, "content")} alt={`Edited ${asset.originalName}`} style={{ filter, transform: `scale(${zoom / 100})` }} /></div></figure>
+      <figure><figcaption>Original</figcaption><div><img crossOrigin="use-credentials" src={mediaUrl(asset.id, "content")} alt={`Original ${asset.originalName}`} style={{ transform: `scale(${zoom / 100})` }} /></div></figure>
+      <figure><figcaption>Edited preview</figcaption><div><img crossOrigin="use-credentials" src={mediaUrl(asset.id, "content")} alt={`Edited ${asset.originalName}`} style={{ filter, transform: `scale(${zoom / 100})` }} /></div></figure>
     </div>
     {error && <div className="form-error" role="alert">{error}</div>}
     <div className="album-dialog-actions">
@@ -348,7 +348,7 @@ function UserAvatar({ userId, profilePhotoId, name, className = "" }) {
   const initials = String(name || "?").trim().slice(0, 2).toUpperCase();
   return <span className={`user-avatar ${className}`} aria-label={`${name || "User"} profile picture`}>
     <span>{initials}</span>
-    {userId && profilePhotoId && failedPhotoId !== profilePhotoId && <img src={profilePhotoUrl(userId, profilePhotoId)} alt="" loading="lazy" decoding="async" onError={() => setFailedPhotoId(profilePhotoId)} />}
+    {userId && profilePhotoId && failedPhotoId !== profilePhotoId && <img crossOrigin="use-credentials" src={profilePhotoUrl(userId, profilePhotoId)} alt="" loading="lazy" decoding="async" onError={() => setFailedPhotoId(profilePhotoId)} />}
   </span>;
 }
 
@@ -362,7 +362,7 @@ function PhotoGrid({ items, onSelect, emptyText = "No photographs yet." }) {
       onClick={() => onSelect(asset)}
       aria-label={`View ${asset.originalName}`}
     >
-    <img src={mediaUrl(asset.id)} alt={asset.originalName} loading="lazy" decoding="async" />
+    <img crossOrigin="use-credentials" src={mediaUrl(asset.id)} alt={asset.originalName} loading="lazy" decoding="async" />
       <span className="photo-badge"><span className="material-symbols-outlined">{asset.owned === false ? "folder_shared" : "lock"}</span>{asset.owned === false ? "Shared" : "Private"}</span>
       <span className="photo-card-name">{asset.originalName}</span>
     </button>)}
@@ -1594,7 +1594,7 @@ export default function UserDashboard({
         <section>
           <div className="section-heading"><h2>Selected photograph</h2>{selectedAsset && <button className="icon-button" type="button" aria-label="Close photograph details" onClick={() => setSelectedAsset(null)}><span className="material-symbols-outlined">close</span></button>}</div>
           {selectedAsset ? <>
-            <img className="inspector-image" src={mediaUrl(selectedAsset.id, "content")} alt={selectedAsset.originalName} />
+            <img className="inspector-image" crossOrigin="use-credentials" src={mediaUrl(selectedAsset.id, "content")} alt={selectedAsset.originalName} />
             <strong className="inspector-name">{selectedAsset.originalName}</strong>
             <p>{selectedAsset.width || "—"} × {selectedAsset.height || "—"}</p>
             <p>{formatBytes(selectedAsset.size)} · {formatDate(selectedAsset.createdAt)}</p>
@@ -1909,7 +1909,7 @@ function ConversationsView({
       </div>
       <form className="chat-composer" onSubmit={onSend}>
         {pendingPhoto && <div className="chat-pending-context">
-          <img src={mediaUrl(pendingPhoto.id, "content")} alt={pendingPhoto.originalName} />
+          <img crossOrigin="use-credentials" src={mediaUrl(pendingPhoto.id, "content")} alt={pendingPhoto.originalName} />
           <div><strong>{pendingPhoto.originalName}</strong></div>
           <button className="icon-button" type="button" aria-label="Remove photo from message" onClick={onRemovePhoto}><span className="material-symbols-outlined">close</span></button>
         </div>}
@@ -1956,6 +1956,7 @@ function ConversationsView({
             {contactDetails.photos?.length
               ? <div className="conversation-chat-photos">{contactDetails.photos.map(photo => <img
                 key={photo.messageId}
+                crossOrigin="use-credentials"
                 src={chatImageUrl(contactDetails.conversationId, photo.messageId, "thumbnail")}
                 alt={photo.title}
                 title={photo.title}
@@ -1976,7 +1977,7 @@ function ChatMessageBubble({ message, conversationId, own }) {
     <div className="chat-message-body">
       <div className="chat-message-bubble">
         {message.context && <div className="chat-context-preview">
-          <img src={chatImageUrl(conversationId, message.id)} alt={message.context.title} loading="lazy" decoding="async" />
+          <img crossOrigin="use-credentials" src={chatImageUrl(conversationId, message.id)} alt={message.context.title} loading="lazy" decoding="async" />
           <div><strong>{message.context.title}</strong></div>
         </div>}
         <p>{message.text}</p>
@@ -2280,7 +2281,7 @@ function StoryStrip({ contacts, currentUser, onError }) {
           </button>
         </header>
         <div className="story-viewer-image">
-          <img src={storyImageUrl(viewer.story.id)} alt={viewer.story.title} decoding="async" />
+          <img crossOrigin="use-credentials" src={storyImageUrl(viewer.story.id)} alt={viewer.story.title} decoding="async" />
           {viewer.index > 0 && <button className="story-step previous" type="button" aria-label="Previous story" onClick={() => moveViewer(-1)}><span className="material-symbols-outlined">chevron_left</span></button>}
           {viewer.index < viewer.group.stories.length - 1 && <button className="story-step next" type="button" aria-label="Next story" onClick={() => moveViewer(1)}><span className="material-symbols-outlined">chevron_right</span></button>}
         </div>
@@ -2307,7 +2308,7 @@ function PhotoWrapsView({ wraps, onOpen }) {
   return <section className="dashboard-card">
     <div className="section-heading"><div><h2>Your Photo Wraps</h2><span>Private highlights from completed weeks and months.</span></div></div>
     {wraps.length ? <div className="photo-wrap-grid">{wraps.map(wrap => <button className="photo-wrap-card" key={wrap.id} type="button" onClick={() => onOpen(wrap)}>
-      <div className="photo-wrap-preview">{wrap.mediaIds.slice(0, 4).map(id => <img key={id} src={mediaUrl(id, "content")} alt="" loading="lazy" decoding="async" />)}</div>
+      <div className="photo-wrap-preview">{wrap.mediaIds.slice(0, 4).map(id => <img key={id} crossOrigin="use-credentials" src={mediaUrl(id, "content")} alt="" loading="lazy" decoding="async" />)}</div>
       <span className="photo-wrap-label">{wrap.period === "weekly" ? "Weekly" : "Monthly"} wrap{!wrap.seenAt && <span className="photo-wrap-new">New</span>}</span>
       <strong>{wrap.photoCount} photograph{wrap.photoCount === 1 ? "" : "s"}</strong>
       <small>{formatDate(wrap.startsAt)} – {formatDate(new Date(new Date(wrap.endsAt).getTime() - 1))}</small>
@@ -2316,7 +2317,7 @@ function PhotoWrapsView({ wraps, onOpen }) {
 }
 
 function PhotoWrapGallery({ wrap }) {
-  return <div className="photo-wrap-gallery">{wrap.mediaIds.map(id => <img key={id} src={mediaUrl(id, "content")} alt="A photograph from this Photo Wrap" loading="lazy" decoding="async" />)}</div>;
+  return <div className="photo-wrap-gallery">{wrap.mediaIds.map(id => <img key={id} crossOrigin="use-credentials" src={mediaUrl(id, "content")} alt="A photograph from this Photo Wrap" loading="lazy" decoding="async" />)}</div>;
 }
 
 function ActivityList({ events, compact = false }) {
