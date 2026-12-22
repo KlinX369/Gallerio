@@ -2,17 +2,29 @@ const fs = require("fs");
 const path = require("path");
 
 function getUploadDir() {
-  const configured = process.env.UPLOAD_DIR || "backend/private-uploads";
-  return path.resolve(process.cwd(), configured);
+  const configured = process.env.UPLOAD_DIR;
+  return configured
+    ? path.resolve(configured)
+    : path.resolve(__dirname, "..", "..", "private-uploads");
 }
 
 function resolveStorageKey(storageKey) {
-  const root = path.resolve(getUploadDir());
-  const resolved = path.resolve(root, storageKey);
-  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-    const error = new Error("Invalid storage reference");
-    error.status = 400;
-    throw error;
+  const root = getUploadDir();
+  const legacyRoot = process.env.UPLOAD_DIR
+    ? null
+    : path.resolve(process.cwd(), "backend", "private-uploads");
+  const roots = legacyRoot && legacyRoot !== root ? [root, legacyRoot] : [root];
+  let resolved;
+
+  for (const candidateRoot of roots) {
+    const candidate = path.resolve(candidateRoot, storageKey);
+    if (candidate !== candidateRoot && !candidate.startsWith(candidateRoot + path.sep)) {
+      const error = new Error("Invalid storage reference");
+      error.status = 400;
+      throw error;
+    }
+    if (!resolved) resolved = candidate;
+    if (fs.existsSync(candidate)) return candidate;
   }
   return resolved;
 }

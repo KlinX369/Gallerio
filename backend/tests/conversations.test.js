@@ -130,7 +130,7 @@ test("revoked contacts cannot retrieve contextual images from old messages", asy
   }
 });
 
-test("contextual image messages resume a trusted conversation and snapshot image price", async () => {
+test("contextual image messages resume a trusted conversation without sale metadata", async () => {
   const originals = {
     messageCreate: ChatMessage.create,
     connectionFindOne: Connection.findOne,
@@ -190,7 +190,7 @@ test("contextual image messages resume a trusted conversation and snapshot image
     assert.equal(response.status, 201);
     assert.equal(response.body.conversation.id, conversationId);
     assert.equal(response.body.message.text, "What do you think?");
-    assert.deepEqual(response.body.message.context, { title: "portrait.webp", price: "$25" });
+    assert.deepEqual(response.body.message.context, { title: "portrait.webp" });
     assert.equal(conversation.lastMessageId, messageId);
     assert.equal(conversation.lastMessageText, "What do you think?");
     assert.equal(conversation.saved, true);

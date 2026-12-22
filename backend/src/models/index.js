@@ -203,8 +203,7 @@ const chatMessageSchema = new mongoose.Schema({
   text: { type: String, required: true, trim: true, maxlength: 2000 },
   contextAssetId: { type: mongoose.Schema.Types.ObjectId, ref: "MediaAsset", default: null },
   contextAlbumId: { type: mongoose.Schema.Types.ObjectId, ref: "Album", default: null },
-  contextTitle: { type: String, maxlength: 255, default: null },
-  contextPrice: { type: String, maxlength: 80, default: null }
+  contextTitle: { type: String, maxlength: 255, default: null }
 }, baseOptions);
 chatMessageSchema.index({ conversationId: 1, createdAt: -1 });
 

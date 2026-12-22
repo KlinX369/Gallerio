@@ -13,6 +13,8 @@ For a public deployment, configure `BACKEND_URL`, `FRONTEND_URL`, and `FRONTEND_
 
 For transactional email on Render, configure `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` on the backend service. Production session and CSRF cookies are secure and use `SameSite=None` so the frontend can authenticate against a separately hosted API.
 
+Uploaded originals, thumbnails, and processed media are stored on the backend filesystem. The Docker Compose setup persists these files in `upload-data`; for Render, attach a persistent disk mounted at `/data` so the Dockerfile's `UPLOAD_DIR=/data` remains available across deploys and restarts. Do not use an ephemeral filesystem for user media.
+
 Set `VITE_SITE_URL` to the public frontend origin when building the frontend (for Docker Compose, provide it in the shell or a root `.env` file). It is used in canonical and social-sharing metadata; the default `http://localhost:8080` is only suitable for local Compose testing.
 
 ## Render backend Docker service

@@ -66,8 +66,7 @@ function serializeMessage(message) {
     text: message.text,
     createdAt: message.createdAt,
     context: message.contextAssetId ? {
-      title: message.contextTitle,
-      price: message.contextPrice || ""
+      title: message.contextTitle
     } : null
   };
 }
@@ -83,7 +82,7 @@ router.get("/", asyncRoute(async (req, res) => {
 
   const conversations = await Conversation.find({
     $or: [{ participantA: req.user._id }, { participantB: req.user._id }]
-  }).populate("lastMessageId", "text contextTitle contextPrice senderId createdAt")
+  }).populate("lastMessageId", "text contextTitle senderId createdAt")
     .sort({ lastMessageAt: -1 });
   const conversationByContact = new Map(conversations.map(conversation => {
     const contactId = String(conversation.participantA) === String(req.user._id)
@@ -268,8 +267,7 @@ router.post("/:userId/messages", messageLimiter, asyncRoute(async (req, res) => 
     text,
     contextAssetId: contextAsset?._id || null,
     contextAlbumId,
-    contextTitle: contextAsset?.originalName || null,
-    contextPrice: contextAsset?.price || null
+    contextTitle: contextAsset?.originalName || null
   });
   await message.populate("senderId", "displayName profilePhotoId");
   conversation.lastMessageId = message._id;

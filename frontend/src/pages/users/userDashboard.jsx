@@ -1736,7 +1736,7 @@ export default function UserDashboard({
     {modal === "share-album" && <Dialog title="Share album with a trusted contact" onClose={() => setModal("")}>
       <form className="dashboard-form" onSubmit={shareAlbum}>
         <label>Trusted contact<select value={shareForm.userId} required onChange={event => setShareForm(current => ({ ...current, userId: event.target.value }))}>
-          <option value="">Choose a contact</option>{contacts.map(contact => <option value={contact.id} key={contact.id}>{contact.displayName} — {contact.email}</option>)}
+          <option value="">Choose a contact</option>{contacts.map(contact => <option value={contact.userId} key={contact.userId}>{contact.displayName} — {contact.email}</option>)}
         </select></label>
         <label>Role<select value={shareForm.role} onChange={event => setShareForm(current => ({ ...current, role: event.target.value, upload: event.target.value === "contributor" }))}><option value="viewer">Viewer</option><option value="contributor">Contributor</option></select></label>
         <div className="permission-list">
@@ -1910,7 +1910,7 @@ function ConversationsView({
       <form className="chat-composer" onSubmit={onSend}>
         {pendingPhoto && <div className="chat-pending-context">
           <img src={mediaUrl(pendingPhoto.id, "content")} alt={pendingPhoto.originalName} />
-          <div><strong>{pendingPhoto.originalName}</strong><small>Price: {pendingPhoto.price || "Not set"}</small></div>
+          <div><strong>{pendingPhoto.originalName}</strong></div>
           <button className="icon-button" type="button" aria-label="Remove photo from message" onClick={onRemovePhoto}><span className="material-symbols-outlined">close</span></button>
         </div>}
         <label className="sr-only" htmlFor="chat-message">Write a message</label>
@@ -1977,7 +1977,7 @@ function ChatMessageBubble({ message, conversationId, own }) {
       <div className="chat-message-bubble">
         {message.context && <div className="chat-context-preview">
           <img src={chatImageUrl(conversationId, message.id)} alt={message.context.title} loading="lazy" decoding="async" />
-          <div><strong>{message.context.title}</strong><small>Price: {message.context.price || "Not set"}</small></div>
+          <div><strong>{message.context.title}</strong></div>
         </div>}
         <p>{message.text}</p>
       </div>
