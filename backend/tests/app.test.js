@@ -175,6 +175,7 @@ test("production authentication cookies work across separately hosted frontend a
       displayName: "Example Account",
       email: "example@example.invalid",
       passwordHash,
+      emailVerifiedAt: new Date(),
       accountStatus: "active"
     })
   });

@@ -76,7 +76,7 @@ async function deliverNotificationPush(notification) {
       }, JSON.stringify({
         title: notification.title,
         body: notification.message,
-        url: "/#notifications"
+        url: notification.resourceType === "Call" ? "/#conversations" : "/#notifications"
       }));
     } catch (error) {
       if (error.statusCode === 404 || error.statusCode === 410) {

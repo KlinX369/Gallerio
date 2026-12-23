@@ -5,12 +5,14 @@ const baseOptions = { timestamps: true, versionKey: false };
 const userSchema = new mongoose.Schema({
   displayName: { type: String, required: true, trim: true, maxlength: 80 },
   email: { type: String, required: true, trim: true, lowercase: true, unique: true, index: true },
+  role: { type: String, enum: ["member", "admin"], default: "member", index: true },
   passwordHash: { type: String, select: false },
   profilePhotoId: { type: mongoose.Schema.Types.ObjectId, ref: "MediaAsset", default: null },
   accountStatus: { type: String, enum: ["active", "suspended"], default: "active", index: true },
   storageQuota: { type: Number, default: 5 * 1024 * 1024 * 1024 },
   storageUsed: { type: Number, default: 0 },
   emailVerifiedAt: { type: Date, default: null },
+  activeCallId: { type: mongoose.Schema.Types.ObjectId, ref: "Call", default: null, index: true },
   onboardingTourPending: { type: Boolean, default: false },
   emailPreferences: {
     activityDigest: { type: Boolean, default: false },
@@ -200,12 +202,43 @@ conversationSchema.index({ participantA: 1, participantB: 1 }, { unique: true })
 const chatMessageSchema = new mongoose.Schema({
   conversationId: { type: mongoose.Schema.Types.ObjectId, ref: "Conversation", required: true, index: true },
   senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
-  text: { type: String, required: true, trim: true, maxlength: 2000 },
+  text: { type: String, trim: true, maxlength: 2000, default: "" },
+  attachmentKey: { type: String, select: false, default: null },
+  attachmentName: { type: String, maxlength: 255, default: null },
+  attachmentMime: { type: String, maxlength: 128, default: null },
+  attachmentSize: { type: Number, default: null },
   contextAssetId: { type: mongoose.Schema.Types.ObjectId, ref: "MediaAsset", default: null },
   contextAlbumId: { type: mongoose.Schema.Types.ObjectId, ref: "Album", default: null },
   contextTitle: { type: String, maxlength: 255, default: null }
 }, baseOptions);
 chatMessageSchema.index({ conversationId: 1, createdAt: -1 });
+
+const callSchema = new mongoose.Schema({
+  callerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  calleeId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  kind: { type: String, enum: ["audio", "video"], required: true },
+  status: { type: String, enum: ["setup", "ringing", "active", "ended", "rejected", "cancelled", "missed", "failed"], default: "setup", index: true },
+  offer: { type: mongoose.Schema.Types.Mixed, required: true, select: false },
+  answer: { type: mongoose.Schema.Types.Mixed, default: null, select: false },
+  startedAt: { type: Date, default: null },
+  acceptedAt: { type: Date, default: null },
+  callerHeartbeatAt: { type: Date, default: null },
+  calleeHeartbeatAt: { type: Date, default: null },
+  endedAt: { type: Date, default: null },
+  endReason: { type: String, enum: ["hangup", "rejected", "cancelled", "no-answer", "connection-failed", null], default: null }
+}, baseOptions);
+callSchema.index({ callerId: 1, status: 1, createdAt: -1 });
+callSchema.index({ calleeId: 1, status: 1, createdAt: -1 });
+
+const callSignalSchema = new mongoose.Schema({
+  callId: { type: mongoose.Schema.Types.ObjectId, ref: "Call", required: true, index: true },
+  senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  recipientId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  type: { type: String, enum: ["ice"], required: true },
+  payload: { type: mongoose.Schema.Types.Mixed, required: true }
+}, baseOptions);
+callSignalSchema.index({ callId: 1, recipientId: 1, _id: 1 });
+callSignalSchema.index({ createdAt: 1 }, { expireAfterSeconds: 86400 });
 
 const storySchema = new mongoose.Schema({
   ownerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -262,6 +295,14 @@ const pushSubscriptionSchema = new mongoose.Schema({
 }, baseOptions);
 pushSubscriptionSchema.index({ userId: 1, endpoint: 1 }, { unique: true });
 
+const oauthTransactionSchema = new mongoose.Schema({
+  stateHash: { type: String, required: true, unique: true, select: false },
+  nonceHash: { type: String, required: true, select: false },
+  returnOrigin: { type: String, required: true },
+  expiresAt: { type: Date, required: true, index: true }
+}, baseOptions);
+oauthTransactionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 function queueNotificationPush(documents) {
   for (const notification of documents || []) {
     setImmediate(() => {
@@ -304,10 +345,13 @@ module.exports = {
   MediaLike: mongoose.models.MediaLike || mongoose.model("MediaLike", mediaLikeSchema),
   Conversation: mongoose.models.Conversation || mongoose.model("Conversation", conversationSchema),
   ChatMessage: mongoose.models.ChatMessage || mongoose.model("ChatMessage", chatMessageSchema),
+  Call: mongoose.models.Call || mongoose.model("Call", callSchema),
+  CallSignal: mongoose.models.CallSignal || mongoose.model("CallSignal", callSignalSchema),
   Story: mongoose.models.Story || mongoose.model("Story", storySchema),
   ConsentRecord: mongoose.models.ConsentRecord || mongoose.model("ConsentRecord", consentSchema),
   AuditLog: mongoose.models.AuditLog || mongoose.model("AuditLog", auditSchema),
   Notification: mongoose.models.Notification || mongoose.model("Notification", notificationSchema),
   PushSubscription: mongoose.models.PushSubscription || mongoose.model("PushSubscription", pushSubscriptionSchema),
+  OAuthTransaction: mongoose.models.OAuthTransaction || mongoose.model("OAuthTransaction", oauthTransactionSchema),
   PhotoWrap: mongoose.models.PhotoWrap || mongoose.model("PhotoWrap", photoWrapSchema)
 };

@@ -1,6 +1,10 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const rateLimit = require("express-rate-limit");
+const multer = require("multer");
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 const { requireAuth } = require("../middlewares/auth");
 const {
   Album,
@@ -13,13 +17,23 @@ const {
   User
 } = require("../src/models");
 const { authorizeAlbumAction, authorizeMediaAccess } = require("../src/services/mediaAuthorization");
-const { resolveStorageKey } = require("../src/config/storage");
 const { asyncRoute, httpError } = require("../utils/http");
+const { ensureStorageDirectories, resolveStorageKey } = require("../src/config/storage");
 
 const router = express.Router();
 router.use(requireAuth);
 
 const messageLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: true });
+const conversationUpload = multer({
+  dest: path.join(ensureStorageDirectories(), "temp"),
+  limits: { fileSize: 25 * 1024 * 1024, files: 1 },
+  fileFilter(req, file, callback) {
+    if (/^(image\/(jpeg|png|webp)|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp4|ogg|webm)|application\/pdf)$/.test(file.mimetype)) {
+      return callback(null, true);
+    }
+    callback(httpError(415, "Unsupported conversation attachment"));
+  }
+});
 
 function sortedPair(first, second) {
   const [participantA, participantB] = [String(first), String(second)].sort();
@@ -64,6 +78,11 @@ function serializeMessage(message) {
     senderName: message.senderId.displayName || "",
     senderPhotoId: message.senderId.profilePhotoId ? String(message.senderId.profilePhotoId) : null,
     text: message.text,
+    attachment: message.attachmentKey ? {
+      name: message.attachmentName,
+      mimeType: message.attachmentMime,
+      size: message.attachmentSize
+    } : null,
     createdAt: message.createdAt,
     context: message.contextAssetId ? {
       title: message.contextTitle
@@ -236,10 +255,50 @@ router.get("/:conversationId/messages/:messageId/image", asyncRoute(async (req, 
   res.sendFile(file);
 }));
 
-router.post("/:userId/messages", messageLimiter, asyncRoute(async (req, res) => {
+router.get("/:conversationId/messages/:messageId/attachment", asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.conversationId) || !mongoose.isValidObjectId(req.params.messageId)) {
+    throw httpError(404, "Conversation attachment not found");
+  }
+  const conversation = await Conversation.findOne({
+    _id: req.params.conversationId,
+    $or: [{ participantA: req.user._id }, { participantB: req.user._id }]
+  });
+  if (!conversation) throw httpError(404, "Conversation attachment not found");
+  const message = await ChatMessage.findOne({
+    _id: req.params.messageId,
+    conversationId: conversation._id,
+    attachmentKey: { $ne: null }
+  }).select("+attachmentKey");
+  if (!message) throw httpError(404, "Conversation attachment not found");
+  res.set({
+    "Content-Type": message.attachmentMime || "application/octet-stream",
+    "Content-Disposition": "inline",
+    "Cache-Control": "private, no-cache, max-age=0, must-revalidate",
+    "X-Content-Type-Options": "nosniff"
+  });
+  res.sendFile(resolveStorageKey(message.attachmentKey));
+}));
+
+router.post("/:userId/messages", messageLimiter, conversationUpload.single("attachment"), asyncRoute(async (req, res) => {
   const contact = await requireTrustedContact(req.user._id, req.params.userId);
   const text = String(req.body.text || "").trim();
-  if (!text || text.length > 2000) throw httpError(400, "Message must contain between 1 and 2000 characters");
+  if ((!text && !req.file) || text.length > 2000) throw httpError(400, "Message must contain text or an attachment");
+
+  let attachment = null;
+  if (req.file) {
+    const root = ensureStorageDirectories();
+    const id = crypto.randomUUID();
+    const safeName = String(req.file.originalname || "attachment").replace(/[\r\n]/g, "").slice(0, 255);
+    const key = `originals/conversation-${id}-${safeName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    await fs.promises.copyFile(req.file.path, path.join(root, key));
+    await fs.promises.unlink(req.file.path).catch(() => {});
+    attachment = {
+      attachmentKey: key,
+      attachmentName: safeName,
+      attachmentMime: req.file.mimetype,
+      attachmentSize: req.file.size
+    };
+  }
 
   let contextAsset = null;
   let contextAlbumId = null;
@@ -265,6 +324,7 @@ router.post("/:userId/messages", messageLimiter, asyncRoute(async (req, res) => 
     conversationId: conversation._id,
     senderId: req.user._id,
     text,
+    ...(attachment || {}),
     contextAssetId: contextAsset?._id || null,
     contextAlbumId,
     contextTitle: contextAsset?.originalName || null

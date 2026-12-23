@@ -1,13 +1,16 @@
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const mongoose = require("mongoose");
 const { OAuth2Client } = require("google-auth-library");
-const { User, Session } = require("../src/models");
+const { User, Session, OAuthTransaction } = require("../src/models");
 const { httpError } = require("./http");
 const { sendEmail } = require("./sendEmail");
 const { getFrontendUrl, getFrontendOrigins } = require("./urls");
 const { findPendingInvitation, acceptInvitation } = require("../src/services/connectionInvitations");
 const { findPendingCircleInvitation, acceptCircleInvitation } = require("../src/services/circleInvitations");
+
+const oauthTransactions = new Map();
 
 function cookieOptions(maxAge) {
   const production = process.env.NODE_ENV === "production";
@@ -57,6 +60,7 @@ async function loginWithPassword({ email, password }, res) {
   const user = await User.findOne({ email: String(email).trim().toLowerCase() }).select("+passwordHash");
   if (!user || !await bcrypt.compare(password, user.passwordHash || "")) throw httpError(401, "Invalid email or password");
   if (user.accountStatus !== "active") throw httpError(403, "Account is unavailable");
+  if (!user.emailVerifiedAt) throw httpError(403, "Verify your email address before signing in");
   return createAuthenticatedSession(user, res);
 }
 
@@ -67,7 +71,7 @@ async function createAuthenticatedSession(user, res) {
   const token = jwt.sign({ sub: String(user._id), jti: tokenId }, process.env.JWT_SECRET, { issuer: "gallerio", algorithm: "HS256", expiresIn: "7d" });
   res.cookie("gallerio_session", token, cookieOptions(7 * 24 * 60 * 60 * 1000));
   setCsrfCookie(res);
-  return { id: String(user._id), displayName: user.displayName, email: user.email, isAdmin: String(user.email).toLowerCase() === String(process.env.ADMIN_EMAIL || "").trim().toLowerCase() };
+  return { id: String(user._id), displayName: user.displayName, email: user.email, isAdmin: user.role === "admin" };
 }
 
 async function logout(req, res) {
@@ -87,7 +91,7 @@ async function currentUser(user) {
     storageUsed: user.storageUsed,
     storageQuota: user.storageQuota,
     onboardingTourPending: user.onboardingTourPending === true,
-    isAdmin: String(user.email).toLowerCase() === String(process.env.ADMIN_EMAIL || "").toLowerCase()
+    isAdmin: user.role === "admin"
   };
 }
 
@@ -245,14 +249,30 @@ function googleClient() {
 
 async function beginGoogleSignIn(frontendOrigin) {
   const returnOrigin = getFrontendUrl(frontendOrigin);
+  const nonce = crypto.randomBytes(24).toString("hex");
   const state = jwt.sign({
     purpose: "google-oauth",
-    nonce: crypto.randomBytes(24).toString("hex"),
+    nonce,
     returnOrigin
   }, process.env.JWT_SECRET, { issuer: "gallerio", algorithm: "HS256", expiresIn: "10m" });
+  const transaction = {
+    stateHash: crypto.createHash("sha256").update(state).digest("hex"),
+    nonceHash: crypto.createHash("sha256").update(nonce).digest("hex"),
+    returnOrigin,
+    expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+  };
+  oauthTransactions.set(transaction.stateHash, transaction);
+  if (mongoose.connection.readyState === 1) {
+    try {
+      await OAuthTransaction.create(transaction);
+    } catch (error) {
+      console.warn("Google OAuth database transaction fallback in use:", error.name || "Error");
+    }
+  }
   return googleClient().generateAuthUrl({
     access_type: "offline",
     prompt: "select_account",
+    nonce,
     scope: ["openid", "email", "profile"],
     state
   });
@@ -267,6 +287,27 @@ async function finishGoogleSignIn({ code, state }, res) {
     throw httpError(400, "Google sign-in state is invalid or expired");
   }
   if (payload.purpose !== "google-oauth") throw httpError(400, "Invalid Google sign-in state");
+  const stateHash = crypto.createHash("sha256").update(state).digest("hex");
+  const nonceHash = crypto.createHash("sha256").update(payload.nonce || "").digest("hex");
+  let transaction = null;
+  if (mongoose.connection.readyState === 1) {
+    try {
+      transaction = await OAuthTransaction.findOneAndDelete({
+        stateHash,
+        nonceHash,
+        expiresAt: { $gt: new Date() }
+      });
+    } catch (error) {
+      console.warn("Google OAuth database transaction fallback in use:", error.name || "Error");
+    }
+  }
+  if (!transaction) {
+    transaction = oauthTransactions.get(stateHash);
+    oauthTransactions.delete(stateHash);
+  }
+  if (!transaction || transaction.nonceHash !== nonceHash) {
+    throw httpError(400, "Google sign-in state is invalid or has already been used");
+  }
 
   const client = googleClient();
   const tokens = await client.getToken(code);
@@ -276,6 +317,9 @@ async function finishGoogleSignIn({ code, state }, res) {
     audience: process.env.GOOGLE_CLIENT_ID
   });
   const googleUser = ticket.getPayload();
+  if (!googleUser.nonce || crypto.createHash("sha256").update(googleUser.nonce).digest("hex") !== nonceHash) {
+    throw httpError(401, "Google sign-in nonce could not be verified");
+  }
   if (!googleUser?.sub || !googleUser.email || googleUser.email_verified !== true) {
     throw httpError(401, "Google account could not be verified");
   }

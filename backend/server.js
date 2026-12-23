@@ -7,6 +7,7 @@ const { purgeExpiredStories } = require("./src/services/storyCleanup");
 const { generatePhotoWraps } = require("./src/services/photoWraps");
 const { sendConfiguredReminders } = require("./src/services/emailReminders");
 const { initializePushNotifications } = require("./src/services/pushNotifications");
+const { User } = require("./src/models");
 
 const port = Number(process.env.PORT || 5000);
 
@@ -17,6 +18,10 @@ async function start() {
   ensureStorageDirectories();
   await initializePushNotifications();
   await connectDatabase();
+  const configuredAdmin = String(process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  if (configuredAdmin) {
+    await User.updateOne({ email: configuredAdmin }, { $set: { role: "admin" } });
+  }
   await Promise.all([purgeExpiredMedia(), purgeExpiredStories()]);
   const purgeTimer = setInterval(() => {
     Promise.all([purgeExpiredMedia(), purgeExpiredStories()])

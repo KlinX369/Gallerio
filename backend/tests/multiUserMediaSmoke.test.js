@@ -88,6 +88,7 @@ test("ten dummy accounts upload images, use reactions, recover media and exercis
       index,
       displayName: `Dummy User ${index + 1}`,
       email: `user${index}@example.test`,
+      role: index === 0 ? "admin" : "member",
       accountStatus: "active",
       emailVerifiedAt: new Date(),
       lastActiveAt: new Date(),

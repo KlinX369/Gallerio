@@ -25,10 +25,27 @@ export async function api(path, options = {}) {
   }
 
   let response;
-  try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, method, headers, credentials: "include" });
-  } catch {
-    throw new Error("Gallerio could not reach its server. Check that the backend is running and try again.");
+  let lastError = null;
+  const attempts = method === "GET" ? 3 : 2;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      response = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        method,
+        headers,
+        credentials: "include",
+        cache: method === "GET" ? "no-store" : "default"
+      });
+      break;
+    } catch (error) {
+      lastError = error;
+      if (attempt + 1 < attempts) await new Promise(resolve => window.setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
+  if (!response) {
+    throw new Error(lastError?.message?.includes("Failed to fetch")
+      ? "Gallerio could not reach its server. We will retry when the connection is restored."
+      : "Gallerio could not reach its server. Check that the backend is running and try again.");
   }
   if (response.ok && ["/api/auth/login", "/api/auth/logout"].includes(path)) csrfToken = null;
   if (!response.ok) {
@@ -76,6 +93,10 @@ export function profilePhotoUrl(userId, profilePhotoId) {
 export function chatImageUrl(conversationId, messageId, variant = "content") {
   const suffix = variant === "thumbnail" ? "?variant=thumbnail" : "";
   return `${API_BASE}/api/conversations/${conversationId}/messages/${messageId}/image${suffix}`;
+}
+
+export function chatAttachmentUrl(conversationId, messageId) {
+  return `${API_BASE}/api/conversations/${conversationId}/messages/${messageId}/attachment`;
 }
 
 export function storyImageUrl(storyId, variant = "content") {

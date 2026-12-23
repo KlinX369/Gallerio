@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { API_BASE, api, chatImageUrl, mediaUrl, profilePhotoUrl, storyImageUrl, uploadWithProgress } from "../../api";
+import { API_BASE, api, chatAttachmentUrl, chatImageUrl, mediaUrl, profilePhotoUrl, storyImageUrl, uploadWithProgress } from "../../api";
 import CirclesView from "./CirclesView";
+import CallManager from "./CallManager";
 
 const navigation = [
   { id: "overview", icon: "home", label: "Overview" },
@@ -38,6 +39,16 @@ function formatDate(value) {
   if (!value) return "Unknown date";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "Unknown date" : date.toLocaleString();
+}
+
+function deviceGreeting(name) {
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : hour < 22 ? "Good evening" : "Good night";
+  return `${greeting}, ${name}`;
+}
+
+function queuedChatKey(recipientId) {
+  return `gallerio-queued-chat-${recipientId}`;
 }
 
 function Dialog({ title, onClose, children, wide = false }) {
@@ -403,10 +414,13 @@ export default function UserDashboard({
   const [albums, setAlbums] = useState(emptyAlbums);
   const [contacts, setContacts] = useState([]);
   const [conversationContacts, setConversationContacts] = useState([]);
+  const [callHistory, setCallHistory] = useState([]);
+  const callManagerRef = useRef(null);
   const [activeConversationContact, setActiveConversationContact] = useState(null);
   const [conversationId, setConversationId] = useState(null);
   const [chatMessages, setChatMessages] = useState([]);
   const [chatText, setChatText] = useState("");
+  const [chatAttachment, setChatAttachment] = useState(null);
   const [chatLoading, setChatLoading] = useState(false);
   const [chatSending, setChatSending] = useState(false);
   const [showContactDetails, setShowContactDetails] = useState(false);
@@ -504,8 +518,12 @@ export default function UserDashboard({
         setPendingInvitations(pendingData.invitations);
         setSentInvitations(sentData.invitations);
       } else if (view === "conversations") {
-        const result = await api("/api/conversations");
+        const [result, history] = await Promise.all([
+          api("/api/conversations"),
+          api("/api/calls/history")
+        ]);
         setConversationContacts(result.conversations);
+        setCallHistory(history.calls);
       } else if (view === "notifications") {
         const result = await api("/api/notifications");
         setNotifications(result.notifications);
@@ -555,6 +573,8 @@ export default function UserDashboard({
     }
   }, []);
 
+  const handleCallHistory = useCallback(calls => setCallHistory(calls), []);
+
   useEffect(() => {
     const handleHashChange = () => setActiveView(dashboardViewFromHash(window.location.hash));
     window.addEventListener("hashchange", handleHashChange);
@@ -599,8 +619,56 @@ export default function UserDashboard({
 
   useEffect(() => {
     queueMicrotask(() => void refreshNotifications());
-    const timer = window.setInterval(() => void refreshNotifications(), 60_000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => void refreshNotifications(), 15_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") void refreshNotifications();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [refreshNotifications]);
+
+  useEffect(() => {
+    let active = true;
+    const flushQueuedChats = async () => {
+      if (!navigator.onLine) return;
+      for (let index = 0; index < window.localStorage.length; index += 1) {
+        const key = window.localStorage.key(index);
+        if (!key?.startsWith("gallerio-queued-chat-")) continue;
+        const recipientId = key.slice("gallerio-queued-chat-".length);
+        let queued;
+        try { queued = JSON.parse(window.localStorage.getItem(key) || "[]"); } catch { queued = []; }
+        if (!queued.length) continue;
+        const remaining = [];
+        for (const item of queued) {
+          try {
+            await api(`/api/conversations/${recipientId}/messages`, {
+              method: "POST",
+              body: JSON.stringify({
+                text: item.text,
+                ...(item.assetId ? { assetId: item.assetId, ...(item.albumId ? { albumId: item.albumId } : {}) } : {})
+              })
+            });
+          } catch {
+            remaining.push(item);
+            break;
+          }
+        }
+        if (!active) return;
+        if (remaining.length) window.localStorage.setItem(key, JSON.stringify(remaining));
+        else window.localStorage.removeItem(key);
+        if (!remaining.length) setSuccess("Your saved conversations were sent.");
+        await refreshNotifications();
+      }
+    };
+    void flushQueuedChats();
+    window.addEventListener("online", flushQueuedChats);
+    return () => {
+      active = false;
+      window.removeEventListener("online", flushQueuedChats);
+    };
   }, [refreshNotifications]);
 
   useEffect(() => {
@@ -680,6 +748,11 @@ export default function UserDashboard({
     setError("");
     setSuccess("");
     setMobileNavOpen(false);
+    setProfileOpen(false);
+    setModal("");
+    setSelectedAsset(null);
+    setImageEditorAsset(null);
+    setAlbumDetail(null);
     setPageToFirst();
     setActiveView(view);
     window.history.pushState({}, "", `#${view}`);
@@ -738,6 +811,7 @@ export default function UserDashboard({
     chatMessagesRef.current = [];
     setChatMessages([]);
     setChatText("");
+    setChatAttachment(null);
     setShowContactDetails(false);
     setContactDetails(null);
     setContactDetailsLoading(false);
@@ -802,14 +876,21 @@ export default function UserDashboard({
 
   async function sendChatMessage(event) {
     event.preventDefault();
-    if (!activeConversationContact || !chatText.trim() || chatSending) return;
+    if (!activeConversationContact || (!chatText.trim() && !chatAttachment) || chatSending) return;
     const recipientId = activeConversationContact.userId;
     const requestId = chatRequest.current;
     setChatSending(true);
     try {
+      const body = chatAttachment ? new FormData() : null;
+      if (body) {
+        body.append("text", chatText.trim());
+        body.append("attachment", chatAttachment);
+        if (pendingChatPhoto) body.append("assetId", pendingChatPhoto.id);
+        if (pendingChatPhoto?.albumId) body.append("albumId", pendingChatPhoto.albumId);
+      }
       const result = await api(`/api/conversations/${recipientId}/messages`, {
         method: "POST",
-        body: JSON.stringify({
+        body: body || JSON.stringify({
           text: chatText.trim(),
           ...(pendingChatPhoto ? {
             assetId: pendingChatPhoto.id,
@@ -823,6 +904,7 @@ export default function UserDashboard({
         chatMessagesRef.current = nextMessages;
         setChatMessages(nextMessages);
         setChatText("");
+        setChatAttachment(null);
         setPendingChatPhoto(null);
         setConversationContacts(current => current.map(contact => (
           contact.userId === recipientId
@@ -842,7 +924,19 @@ export default function UserDashboard({
         }));
       }
     } catch (reason) {
-      setError(reason.message);
+      if (!chatAttachment) {
+        const queued = JSON.parse(window.localStorage.getItem(queuedChatKey(recipientId)) || "[]");
+        queued.push({
+          text: chatText.trim(),
+          assetId: pendingChatPhoto?.id || null,
+          albumId: pendingChatPhoto?.albumId || null,
+          queuedAt: new Date().toISOString()
+        });
+        window.localStorage.setItem(queuedChatKey(recipientId), JSON.stringify(queued));
+        setError("You are offline. Your message was saved and will send automatically when the connection returns.");
+      } else {
+        setError(reason.message);
+      }
     } finally {
       setChatSending(false);
     }
@@ -921,6 +1015,14 @@ export default function UserDashboard({
     try {
       const detail = await api(`/api/albums/${album.id}?page=1&limit=24`);
       const members = isOwned ? await api(`/api/albums/${album.id}/members`) : { members: [] };
+      if (isOwned) {
+        try {
+          const connectionData = await api("/api/connections");
+          setContacts(connectionData.connections);
+        } catch {
+          // Album details remain usable even if trusted contacts are temporarily unavailable.
+        }
+      }
       setAlbumDetail({
         album: detail.album,
         items: detail.items,
@@ -1359,7 +1461,7 @@ export default function UserDashboard({
   }
 
   const filteredOwnedAlbums = activeView === "albums" ? filteredAlbums : albums.owned;
-  const currentHeading = activeView === "overview" ? `Good morning, ${name}` : activeTitle;
+  const currentHeading = activeView === "overview" ? deviceGreeting(name) : activeTitle;
   const photoGrid = <PhotoGrid items={media} onSelect={asset => void selectPhoto(asset, asset.owned ?? (activeView === "library" || activeView === "overview"))} emptyText={searchTerm ? "No photographs match your search." : "Your library is ready. Upload your first photograph to begin."} />;
 
   return <div className={`dashboard-shell user-shell${mobileNavOpen ? " mobile-menu-open" : ""}`}>
@@ -1532,6 +1634,7 @@ export default function UserDashboard({
 
         {!loading && activeView === "conversations" && <ConversationsView
           contacts={conversationContacts}
+          callHistory={callHistory}
           currentUser={user}
           activeContact={activeConversationContact}
           conversationId={conversationId}
@@ -1540,6 +1643,8 @@ export default function UserDashboard({
           messages={chatMessages}
           message={chatText}
           setMessage={setChatText}
+          attachment={chatAttachment}
+          setAttachment={setChatAttachment}
           pendingPhoto={pendingChatPhoto}
           loading={chatLoading}
           sending={chatSending}
@@ -1561,6 +1666,7 @@ export default function UserDashboard({
           onError={setError}
           onRemovePhoto={() => setPendingChatPhoto(null)}
           onSend={sendChatMessage}
+          onStartCall={(contact, kind) => callManagerRef.current?.startCall(contact, kind)}
         />}
 
         {!loading && activeView === "notifications" && <NotificationsView
@@ -1780,6 +1886,8 @@ export default function UserDashboard({
         <div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setModal("")}>Cancel</button><button className="primary-button" type="submit">Save profile</button></div>
       </form>
     </Dialog>}
+
+    <CallManager ref={callManagerRef} user={user} onHistory={handleCallHistory} />
   </div>;
 }
 
@@ -1838,6 +1946,7 @@ function ContactsView({ email, setEmail, onInvite, contacts, pending, sent, onAc
 
 function ConversationsView({
   contacts,
+  callHistory,
   currentUser,
   activeContact,
   conversationId,
@@ -1846,6 +1955,8 @@ function ConversationsView({
   messages,
   message,
   setMessage,
+  attachment,
+  setAttachment,
   pendingPhoto,
   loading,
   sending,
@@ -1857,10 +1968,26 @@ function ConversationsView({
   onBack,
   onToggleContactDetails,
   onRemovePhoto,
-  onSend
+  onSend,
+  onStartCall
 }) {
   return <div className="conversation-page">
     <StoryStrip contacts={contacts} currentUser={currentUser} onError={onError} />
+    <section className="call-history-card dashboard-card">
+      <div className="section-heading"><div><h2>Call history</h2><span>Private one-to-one audio and video calls</span></div></div>
+      {callHistory.length ? <div className="call-history-list">{callHistory.map(item => {
+        const duration = item.startedAt && item.endedAt
+          ? Math.max(0, Math.round((new Date(item.endedAt) - new Date(item.startedAt)) / 1000))
+          : 0;
+        return <article className="call-history-row" key={item.id}>
+          <span className="material-symbols-outlined">{item.kind === "video" ? "videocam" : "call"}</span>
+          <div><strong>{item.peer?.displayName || "Trusted contact"}</strong>
+            <small>{item.direction === "outgoing" ? "Outgoing" : "Incoming"} {item.kind} · {item.status}{duration ? ` · ${Math.floor(duration / 60)}m ${duration % 60}s` : ""}</small>
+          </div>
+          <time>{formatDate(item.createdAt)}</time>
+        </article>;
+      })}</div> : <p className="muted-copy">Your calls will appear here. Calls are not recorded.</p>}
+    </section>
     <section className={`conversation-layout${showContactDetails ? " has-context" : ""}`}>
     <aside className={`conversation-contact-list${activeContact ? " is-hidden-mobile" : ""}`}>
       <div className="section-heading"><div><h2>Trusted conversations</h2><span>Private chats with your contacts</span></div></div>
@@ -1898,6 +2025,10 @@ function ConversationsView({
         >
           <span className="material-symbols-outlined">info</span>
         </button>
+        <div className="chat-call-actions">
+          <button className="icon-button" type="button" aria-label="Start voice call" title="Voice call" onClick={() => onStartCall(activeContact, "audio")}><span className="material-symbols-outlined">call</span></button>
+          <button className="icon-button" type="button" aria-label="Start video call" title="Video call" onClick={() => onStartCall(activeContact, "video")}><span className="material-symbols-outlined">videocam</span></button>
+        </div>
       </header>
       <div className="chat-messages">
         <div className="chat-privacy-note"><span className="material-symbols-outlined">lock</span>Private conversation · trusted contacts only</div>
@@ -1913,9 +2044,16 @@ function ConversationsView({
           <div><strong>{pendingPhoto.originalName}</strong></div>
           <button className="icon-button" type="button" aria-label="Remove photo from message" onClick={onRemovePhoto}><span className="material-symbols-outlined">close</span></button>
         </div>}
+        {attachment && <div className="chat-pending-context">
+          <span className="material-symbols-outlined">attach_file</span>
+          <div><strong>{attachment.name}</strong><small>{formatBytes(attachment.size)}</small></div>
+          <button className="icon-button" type="button" aria-label="Remove attachment" onClick={() => setAttachment(null)}><span className="material-symbols-outlined">close</span></button>
+        </div>}
         <label className="sr-only" htmlFor="chat-message">Write a message</label>
         <textarea id="chat-message" value={message} maxLength={2000} rows={2} placeholder="Write a message…" onChange={event => setMessage(event.target.value)} />
-        <button className="primary-button" type="submit" disabled={!message.trim() || sending || loading}><span className="material-symbols-outlined">send</span>Send</button>
+        <label className="icon-button chat-attachment-button" htmlFor="chat-attachment" aria-label="Attach a file"><span className="material-symbols-outlined">attach_file</span></label>
+        <input id="chat-attachment" className="sr-only" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/mp4,audio/ogg,audio/webm,application/pdf" onChange={event => setAttachment(event.target.files?.[0] || null)} />
+        <button className="primary-button" type="submit" disabled={(!message.trim() && !attachment) || sending || loading}><span className="material-symbols-outlined">send</span>Send</button>
       </form>
     </section> : <div className="conversation-placeholder">
       <span className="material-symbols-outlined">forum</span>
@@ -1972,6 +2110,7 @@ function ConversationsView({
 }
 
 function ChatMessageBubble({ message, conversationId, own }) {
+  const attachmentUrl = message.attachment ? chatAttachmentUrl(conversationId, message.id) : null;
   return <article className={`chat-message${own ? " own" : ""}`}>
     <UserAvatar userId={message.senderId} profilePhotoId={message.senderPhotoId} name={message.senderName} className="user-avatar-small" />
     <div className="chat-message-body">
@@ -1980,7 +2119,13 @@ function ChatMessageBubble({ message, conversationId, own }) {
           <img crossOrigin="use-credentials" src={chatImageUrl(conversationId, message.id)} alt={message.context.title} loading="lazy" decoding="async" />
           <div><strong>{message.context.title}</strong></div>
         </div>}
-        <p>{message.text}</p>
+        {message.attachment && <div className="chat-file-preview">
+          {message.attachment.mimeType?.startsWith("image/") && <img src={attachmentUrl} alt={message.attachment.name} loading="lazy" />}
+          {message.attachment.mimeType?.startsWith("video/") && <video src={attachmentUrl} controls preload="metadata" />}
+          {message.attachment.mimeType?.startsWith("audio/") && <audio src={attachmentUrl} controls preload="metadata" />}
+          <a href={attachmentUrl} target="_blank" rel="noreferrer"><span className="material-symbols-outlined">attach_file</span>{message.attachment.name}</a>
+        </div>}
+        {message.text && <p>{message.text}</p>}
       </div>
       <time>{formatDate(message.createdAt)}</time>
     </div>
