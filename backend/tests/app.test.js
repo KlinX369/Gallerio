@@ -160,6 +160,36 @@ test("Google sign-in initiates an OAuth authorization redirect", async () => {
   }
 });
 
+test("Google OAuth callback logs a safe failure code and returns it to the login page", async () => {
+  const keys = ["JWT_SECRET", "FRONTEND_ORIGINS", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  const originalConsoleError = console.error;
+  const logs = [];
+  process.env.JWT_SECRET = "test-jwt-secret-longer-than-thirty-two-bytes";
+  process.env.FRONTEND_ORIGINS = "https://gallerio.example";
+  process.env.GOOGLE_CLIENT_ID = "test-client.apps.googleusercontent.com";
+  process.env.GOOGLE_CLIENT_SECRET = "test-client-secret";
+  console.error = (...args) => logs.push(args);
+
+  try {
+    const response = await request(app)
+      .get("/api/auth/google/callback?code=redacted&state=invalid");
+
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.location, "https://gallerio.example/#google=failed&reason=oauth_state_invalid");
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0][0], "Google OAuth callback failed");
+    assert.match(logs[0][1], /oauth_state_invalid/);
+    assert.doesNotMatch(logs[0][1], /redacted|state=invalid/);
+  } finally {
+    console.error = originalConsoleError;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test("production authentication cookies work across separately hosted frontend and API origins", async () => {
   const { User, Session } = require("../src/models");
   const bcrypt = require("bcryptjs");

@@ -10,6 +10,24 @@ function GoogleMark() {
   </svg>;
 }
 
+function googleFailureMessage() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  if (params.get("google") !== "failed") return "";
+  const messages = {
+    oauth_cancelled: "Google sign-in was cancelled.",
+    oauth_state_invalid: "This Google sign-in attempt expired or was already used. Please try again.",
+    oauth_callback_invalid: "Google returned an incomplete sign-in response. Please try again.",
+    oauth_config: "Google sign-in is not configured correctly on the server.",
+    oauth_state_store_unavailable: "Google sign-in is temporarily unavailable. Please try again in a moment.",
+    oauth_exchange_failed: "Google could not complete sign-in. The callback URL may not match the Google Cloud configuration; please try again or use email sign-in.",
+    oauth_identity_failed: "Google could not verify this account. Please try another Google account.",
+    account_unavailable: "This Gallerio account is unavailable. Contact support if you think this is an error.",
+    oauth_provider_rejected: "Google could not approve this sign-in. Please try again.",
+    oauth_internal: "Gallerio could not complete Google sign-in. Please try again or use email sign-in."
+  };
+  return messages[params.get("reason")] || messages.oauth_internal;
+}
+
 export default function Login({
   onLoggedIn,
   onRegister,
@@ -25,16 +43,17 @@ export default function Login({
   const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(() => window.location.hash === "#google=failed"
-    ? "Google sign-in could not be completed. Please try again."
-    : "");
-  const [notice, setNotice] = useState(() => window.location.hash === "#google=success" ? "Google sign-in completed." : "");
+  const [error, setError] = useState(googleFailureMessage);
+  const [notice, setNotice] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("google") === "success" ? "Google sign-in completed." : "");
   const [googleEnabled, setGoogleEnabled] = useState(true);
 
   useEffect(() => {
     api("/api/auth/google/status")
       .then(result => setGoogleEnabled(result.enabled))
-      .catch(error => console.warn("Could not check Google sign-in availability.", error));
+      .catch(error => {
+        setGoogleEnabled(false);
+        console.warn("Could not check Google sign-in availability.", error);
+      });
   }, []);
 
   async function submit(event) {
@@ -66,6 +85,7 @@ export default function Login({
         {(authError || error) && <div className="form-error dashboard-alert" role="alert">{authError || error}{authError && <button type="button" aria-label="Dismiss error" onClick={onDismissAuthError}><span className="material-symbols-outlined">close</span></button>}</div>}
         {hasPendingInvite && <div className="form-success" role="status">You have a trusted-contact invitation. Sign in or create an account using the invited email; email verification is required before acceptance.</div>}
         {hasPendingCircleInvite && <div className="form-success" role="status">You have a private circle invitation. Sign in or create an account using the invited email; email verification is required before joining.</div>}
+        {!googleEnabled && <p className="muted-copy" role="status">Google sign-in is temporarily unavailable. You can still sign in with email.</p>}
         {googleEnabled && <a className="google-button" href={googleSignInUrl()}><GoogleMark/>Continue with Google</a>}
         {googleEnabled && <div className="auth-divider"><span>or use email</span></div>}
         <label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" required autoComplete="email"/></label>

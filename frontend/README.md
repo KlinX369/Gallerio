@@ -11,7 +11,9 @@ The backend's local port is `5000`; Vite uses `5173`. The backend still honors t
 
 ## Deployment
 
-For Vercel, set `VITE_API_URL` to the public Render API origin, for example `https://your-api.onrender.com` (no trailing slash). Configure the Render service's `BACKEND_URL` to its public API origin and `FRONTEND_ORIGINS` to the exact Vercel site origin. Configure Google OAuth's callback URL as `<BACKEND_URL>/api/auth/google/callback`.
+For Vercel, set `VITE_API_URL` to the public Render API origin, for example `https://gallerio.onrender.com` (no trailing slash). On Render, set `BACKEND_URL` to `https://gallerio.onrender.com`, and set both `FRONTEND_URL` and `FRONTEND_ORIGINS` to the exact deployed Vercel site origin. In Google Cloud Console, use a **Web application** OAuth client and add that frontend origin under **Authorized JavaScript origins**. Add this exact **Authorized redirect URI**: `https://gallerio.onrender.com/api/auth/google/callback`. Set the resulting `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on Render. The backend now refuses a localhost/insecure callback URL in production and removes any trailing slash when constructing the URI.
+
+For OAuth callback failures, Render logs a safe category rather than authorization tokens. `oauth_exchange_failed` with provider code `invalid_grant` or `redirect_uri_mismatch` commonly indicates an expired authorization code or a callback URL mismatch; verify the Google Cloud Console URI exactly matches `BACKEND_URL` plus `/api/auth/google/callback`. `oauth_state_invalid` usually means an expired/replayed attempt or a changed `JWT_SECRET`; `oauth_state_store_unavailable` indicates a database problem.
 
 ### Voice and video calls
 

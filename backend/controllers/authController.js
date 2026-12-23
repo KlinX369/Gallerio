@@ -76,12 +76,24 @@ const googleStart = asyncRoute(async (req, res) => {
 
 async function googleCallback(req, res) {
   try {
-    if (req.query.error) throw httpError(401, "Google sign-in was cancelled");
+    if (req.query.error) {
+      const error = httpError(401, "Google sign-in was cancelled");
+      error.oauthFailureCode = req.query.error === "access_denied" ? "oauth_cancelled" : "oauth_provider_rejected";
+      throw error;
+    }
     const result = await authService.finishGoogleSignIn({ code: req.query.code, state: req.query.state }, res);
     res.redirect(`${result.returnOrigin}/#google=success`);
   } catch (error) {
-    if (error.status >= 500) console.error("Google sign-in failed", error.name || "Error");
-    res.redirect(`${getFrontendUrl()}/#google=failed`);
+    const failureCode = error.oauthFailureCode || "oauth_internal";
+    if (failureCode !== "oauth_cancelled") {
+      console.error("Google OAuth callback failed", JSON.stringify({
+        failure: failureCode,
+        status: Number.isInteger(error.status) ? error.status : 500,
+        errorName: typeof error.name === "string" && /^[a-zA-Z0-9_.-]{1,60}$/.test(error.name) ? error.name : "Error",
+        providerCode: error.oauthProviderCode || null
+      }));
+    }
+    res.redirect(`${getFrontendUrl()}/#google=failed&reason=${encodeURIComponent(failureCode)}`);
   }
 }
 

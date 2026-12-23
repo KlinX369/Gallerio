@@ -238,16 +238,49 @@ function isStrongPassword(password) {
 }
 
 function isGoogleConfigured() {
-  return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) return false;
+  try {
+    googleCallbackUrl();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function googleCallbackUrl() {
+  const configuredBackend = String(process.env.BACKEND_URL || "").split(",").map(value => value.trim()).find(Boolean);
+  const backendUrl = configuredBackend || (process.env.NODE_ENV === "production" ? "" : "http://localhost:5000");
+  if (!backendUrl) {
+    const error = httpError(503, "Google sign-in callback URL is not configured");
+    error.oauthFailureCode = "oauth_config";
+    throw error;
+  }
+
+  let origin;
+  try {
+    const parsed = new URL(backendUrl);
+    if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error("Invalid URL");
+    if (process.env.NODE_ENV === "production" && parsed.protocol !== "https:") throw new Error("HTTPS is required");
+    origin = parsed.origin;
+  } catch {
+    const error = httpError(503, "Google sign-in callback URL is invalid");
+    error.oauthFailureCode = "oauth_config";
+    throw error;
+  }
+  return new URL("/api/auth/google/callback", origin).toString();
 }
 
 function googleClient() {
-  if (!isGoogleConfigured()) throw httpError(503, "Google sign-in is not configured");
-  const backend = String(process.env.BACKEND_URL || "http://localhost:5000").split(",").map(value => value.trim()).filter(Boolean)[0];
-  return new OAuth2Client(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, `${backend}/api/auth/google/callback`);
+  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    const error = httpError(503, "Google sign-in is not configured");
+    error.oauthFailureCode = "oauth_config";
+    throw error;
+  }
+  return new OAuth2Client(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, googleCallbackUrl());
 }
 
 async function beginGoogleSignIn(frontendOrigin) {
+  const client = googleClient();
   const returnOrigin = getFrontendUrl(frontendOrigin);
   const nonce = crypto.randomBytes(24).toString("hex");
   const state = jwt.sign({
@@ -261,15 +294,22 @@ async function beginGoogleSignIn(frontendOrigin) {
     returnOrigin,
     expiresAt: new Date(Date.now() + 10 * 60 * 1000)
   };
-  oauthTransactions.set(transaction.stateHash, transaction);
   if (mongoose.connection.readyState === 1) {
     try {
       await OAuthTransaction.create(transaction);
     } catch (error) {
-      console.warn("Google OAuth database transaction fallback in use:", error.name || "Error");
+      const failure = httpError(503, "Google sign-in state could not be stored");
+      failure.oauthFailureCode = "oauth_state_store_unavailable";
+      throw failure;
     }
+  } else if (process.env.NODE_ENV === "production") {
+    const error = httpError(503, "Google sign-in state storage is unavailable");
+    error.oauthFailureCode = "oauth_state_store_unavailable";
+    throw error;
+  } else {
+    oauthTransactions.set(transaction.stateHash, transaction);
   }
-  return googleClient().generateAuthUrl({
+  return client.generateAuthUrl({
     access_type: "offline",
     prompt: "select_account",
     nonce,
@@ -279,14 +319,24 @@ async function beginGoogleSignIn(frontendOrigin) {
 }
 
 async function finishGoogleSignIn({ code, state }, res) {
-  if (!code || !state) throw httpError(400, "Invalid Google sign-in response");
+  if (!code || !state) {
+    const error = httpError(400, "Invalid Google sign-in response");
+    error.oauthFailureCode = "oauth_callback_invalid";
+    throw error;
+  }
   let payload;
   try {
     payload = jwt.verify(state, process.env.JWT_SECRET, { issuer: "gallerio", algorithms: ["HS256"] });
   } catch {
-    throw httpError(400, "Google sign-in state is invalid or expired");
+    const error = httpError(400, "Google sign-in state is invalid or expired");
+    error.oauthFailureCode = "oauth_state_invalid";
+    throw error;
   }
-  if (payload.purpose !== "google-oauth") throw httpError(400, "Invalid Google sign-in state");
+  if (payload.purpose !== "google-oauth") {
+    const error = httpError(400, "Invalid Google sign-in state");
+    error.oauthFailureCode = "oauth_state_invalid";
+    throw error;
+  }
   const stateHash = crypto.createHash("sha256").update(state).digest("hex");
   const nonceHash = crypto.createHash("sha256").update(payload.nonce || "").digest("hex");
   let transaction = null;
@@ -298,30 +348,57 @@ async function finishGoogleSignIn({ code, state }, res) {
         expiresAt: { $gt: new Date() }
       });
     } catch (error) {
-      console.warn("Google OAuth database transaction fallback in use:", error.name || "Error");
+      const failure = httpError(503, "Google sign-in state could not be verified");
+      failure.oauthFailureCode = "oauth_state_store_unavailable";
+      throw failure;
     }
-  }
-  if (!transaction) {
+  } else if (process.env.NODE_ENV === "production") {
+    const error = httpError(503, "Google sign-in state storage is unavailable");
+    error.oauthFailureCode = "oauth_state_store_unavailable";
+    throw error;
+  } else {
     transaction = oauthTransactions.get(stateHash);
     oauthTransactions.delete(stateHash);
   }
-  if (!transaction || transaction.nonceHash !== nonceHash) {
-    throw httpError(400, "Google sign-in state is invalid or has already been used");
+  if (!transaction || transaction.nonceHash !== nonceHash || new Date(transaction.expiresAt) <= new Date()) {
+    const error = httpError(400, "Google sign-in state is invalid or has already been used");
+    error.oauthFailureCode = "oauth_state_invalid";
+    throw error;
   }
 
   const client = googleClient();
-  const tokens = await client.getToken(code);
+  let tokens;
+  try {
+    tokens = await client.getToken(code);
+  } catch (providerError) {
+    const error = httpError(502, "Google could not complete the authorization code exchange");
+    error.oauthFailureCode = "oauth_exchange_failed";
+    error.oauthProviderCode = safeGoogleProviderCode(providerError);
+    throw error;
+  }
   client.setCredentials(tokens.tokens);
-  const ticket = await client.verifyIdToken({
-    idToken: tokens.tokens.id_token,
-    audience: process.env.GOOGLE_CLIENT_ID
-  });
+  let ticket;
+  try {
+    ticket = await client.verifyIdToken({
+      idToken: tokens.tokens.id_token,
+      audience: process.env.GOOGLE_CLIENT_ID
+    });
+  } catch (providerError) {
+    const error = httpError(502, "Google identity verification failed");
+    error.oauthFailureCode = "oauth_identity_failed";
+    error.oauthProviderCode = safeGoogleProviderCode(providerError);
+    throw error;
+  }
   const googleUser = ticket.getPayload();
-  if (!googleUser.nonce || crypto.createHash("sha256").update(googleUser.nonce).digest("hex") !== nonceHash) {
-    throw httpError(401, "Google sign-in nonce could not be verified");
+  if (!googleUser?.nonce || crypto.createHash("sha256").update(googleUser.nonce).digest("hex") !== nonceHash) {
+    const error = httpError(401, "Google sign-in nonce could not be verified");
+    error.oauthFailureCode = "oauth_identity_failed";
+    throw error;
   }
   if (!googleUser?.sub || !googleUser.email || googleUser.email_verified !== true) {
-    throw httpError(401, "Google account could not be verified");
+    const error = httpError(401, "Google account could not be verified");
+    error.oauthFailureCode = "oauth_identity_failed";
+    throw error;
   }
 
   const normalizedEmail = googleUser.email.trim().toLowerCase();
@@ -335,7 +412,11 @@ async function finishGoogleSignIn({ code, state }, res) {
       onboardingTourPending: true
     });
   } else {
-    if (user.accountStatus !== "active") throw httpError(403, "Account is unavailable");
+    if (user.accountStatus !== "active") {
+      const error = httpError(403, "Account is unavailable");
+      error.oauthFailureCode = "account_unavailable";
+      throw error;
+    }
     if (!user.googleId) user.googleId = googleUser.sub;
     if (!user.emailVerifiedAt) user.emailVerifiedAt = new Date();
     await user.save();
@@ -345,6 +426,11 @@ async function finishGoogleSignIn({ code, state }, res) {
     user: { id: String(user._id), displayName: user.displayName, email: user.email },
     returnOrigin: getFrontendOrigins().includes(payload.returnOrigin) ? payload.returnOrigin : getFrontendUrl()
   };
+}
+
+function safeGoogleProviderCode(error) {
+  const value = error?.response?.data?.error || error?.code;
+  return typeof value === "string" && /^[a-zA-Z0-9_.-]{1,80}$/.test(value) ? value : null;
 }
 
 module.exports = { setCsrfCookie, registerAccount, loginWithPassword, logout, currentUser, listSessions, revokeSession, changePassword, verifyEmail, resendVerification, requestPasswordReset, resetPassword, isStrongPassword, isGoogleConfigured, beginGoogleSignIn, finishGoogleSignIn };
