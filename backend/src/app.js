@@ -16,6 +16,7 @@ const callRoutes = require("../routes/callRoutes");
 const storyRoutes = require("../routes/storyRoutes");
 const circleRoutes = require("../routes/circleRoutes");
 const photoWrapRoutes = require("../routes/photoWrapRoutes");
+const cloudinaryAlbumRoutes = require("../routes/cloudinaryAlbumRoutes");
 const { csrfProtection } = require("../middlewares/csrfProtection");
 
 const app = express();
@@ -27,8 +28,12 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(cors({
   origin(origin, callback) {
     if (!origin) return callback(null, true);
-    const allowed = String(process.env.FRONTEND_ORIGINS || process.env.FRONTEND_URL || "http://localhost:5173")
-      .split(",").map(value => value.trim());
+    const allowed = [
+      ...String(process.env.FRONTEND_ORIGINS || process.env.FRONTEND_URL || "").split(","),
+      "http://localhost:5173",
+      "http://localhost:3000",
+      process.env.CLIENT_URL
+    ].map(value => String(value || "").trim()).filter(Boolean);
     if (allowed.includes(origin)) return callback(null, true);
     const error = new Error("Origin not allowed");
     error.status = 403;
@@ -45,6 +50,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/albums", albumRoutes);
+app.use("/api/album", cloudinaryAlbumRoutes);
 app.use("/api/media", mediaRoutes);
 app.use("/api/connections", connectionRoutes);
 app.use("/api/notifications", notificationRoutes);

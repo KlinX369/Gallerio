@@ -7,6 +7,7 @@ import ForgetPassword from "./auth/ForgetPassword";
 import UserDashboard from "./pages/users/userDashboard";
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import LandingPage from "./pages/LandingPage";
+import AlbumGallery from "./components/AlbumGallery";
 
 function getInvitationToken(hash) {
   if (hash.startsWith("#invite=")) return decodeURIComponent(hash.slice("#invite=".length));
@@ -143,6 +144,11 @@ export default function App() {
     return () => { active = false; };
   }, []);
 
+  const publicAlbumId = (() => {
+    const params = new URLSearchParams(window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "");
+    return params.get("public-album");
+  })();
+  if (publicAlbumId) return <AlbumGallery albumId={publicAlbumId} />;
   if (!user) {
     if (authMode === "landing") {
       return <LandingPage onLogin={() => navigateAuth("login")} onRegister={() => navigateAuth("register")} />;
