@@ -51,8 +51,14 @@ export default function App() {
   );
 
   async function loadUser() {
-    try { setUser(await api("/api/auth/me")); }
-    catch { setUser(null); }
+    try {
+      const currentUser = await api("/api/auth/me");
+      setUser(currentUser);
+      return true;
+    } catch {
+      setUser(null);
+      return false;
+    }
   }
 
   function navigateAuth(mode) {
@@ -91,6 +97,24 @@ export default function App() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.hash.slice(1));
+    if (params.get("google") !== "success") return;
+    let active = true;
+    const completeGoogleSignIn = async () => {
+      for (let attempt = 0; attempt < 4 && active; attempt += 1) {
+        try {
+          if (await loadUser()) return;
+          await new Promise(resolve => window.setTimeout(resolve, 100));
+        } catch {
+          await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)));
+        }
+      }
+    };
+    void completeGoogleSignIn();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
     const token = params.get("verify");
     const invitationToken = params.get("invite");
     const circleInvitationToken = params.get("circleInvite");
@@ -119,15 +143,6 @@ export default function App() {
     return () => { active = false; };
   }, []);
 
-  const themeToggle = <button
-    className="theme-toggle"
-    type="button"
-    aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-    title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-    onClick={() => setTheme(current => current === "dark" ? "light" : "dark")}
-  >
-    <span className="material-symbols-outlined">{theme === "dark" ? "light_mode" : "dark_mode"}</span>
-  </button>;
   if (!user) {
     if (authMode === "landing") {
       return <LandingPage onLogin={() => navigateAuth("login")} onRegister={() => navigateAuth("register")} />;
@@ -140,7 +155,7 @@ export default function App() {
         onLogin={() => navigateAuth("login")}
       />
       : authMode === "forgot"
-        ? <ForgetPassword onLogin={() => navigateAuth("login")} />
+        ? <ForgetPassword onLogin={() => navigateAuth("login")} onLoggedIn={loadUser} />
         : <Login
           authError={authError}
           authNotice={authNotice}
@@ -152,7 +167,7 @@ export default function App() {
           onRegister={() => navigateAuth("register")}
           onForgot={() => navigateAuth("forgot")}
         />;
-    return <>{themeToggle}{authPage}</>;
+    return authPage;
   }
   return user.isAdmin
     ? <AdminDashboard user={user} onLogout={loadUser} theme={theme} onToggleTheme={() => setTheme(current => current === "dark" ? "light" : "dark")} />

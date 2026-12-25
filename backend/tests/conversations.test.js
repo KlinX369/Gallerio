@@ -164,11 +164,10 @@ test("contextual image messages resume a trusted conversation without sale metad
       ownerId: userId,
       deletedAt: null,
       originalName: "portrait.webp",
-      price: "$25"
     })
   });
   MediaAsset.findOne = () => ({
-    select: async () => ({ _id: assetId, ownerId: userId, originalName: "portrait.webp", price: "$25", deletedAt: null })
+    select: async () => ({ _id: assetId, ownerId: userId, originalName: "portrait.webp", deletedAt: null })
   });
   Conversation.findOneAndUpdate = async () => conversation;
   ChatMessage.create = async values => ({

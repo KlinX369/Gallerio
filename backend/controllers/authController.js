@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const jwt = require("jsonwebtoken");
 const authService = require("../utils/authService");
 const { asyncRoute, httpError } = require("../utils/http");
 const { getFrontendUrl } = require("../utils/urls");
@@ -16,7 +17,12 @@ const register = asyncRoute(async (req, res) => {
 });
 
 const login = asyncRoute(async (req, res) => {
-  res.json({ user: await authService.loginWithPassword(req.body, res) });
+  const result = await authService.loginWithPassword(req.body, res);
+  res.json(result.mfaRequired ? result : { user: result });
+});
+
+const verifyLoginMfa = asyncRoute(async (req, res) => {
+  res.json({ user: await authService.verifyLoginChallenge(req.body, res) });
 });
 
 const logout = asyncRoute(async (req, res) => {
@@ -44,6 +50,10 @@ const resetPassword = asyncRoute(async (req, res) => {
   res.json(await authService.resetPassword(req.body));
 });
 
+const verifyResetCode = asyncRoute(async (req, res) => {
+  res.json(await authService.verifyPasswordResetCode(req.body));
+});
+
 const changePassword = asyncRoute(async (req, res) => {
   res.json(await authService.changePassword({
     userId: req.user._id,
@@ -66,6 +76,25 @@ const me = asyncRoute(async (req, res) => {
   res.json(await authService.currentUser(req.user));
 });
 
+const updateMfa = asyncRoute(async (req, res) => {
+  req.user.mfaEnabled = req.body.enabled === true;
+  await req.user.save();
+  res.json({ enabled: req.user.mfaEnabled });
+});
+
+const submitAppeal = asyncRoute(async (req, res) => {
+  const { AccountAppeal, User } = require("../src/models");
+  const email = String(req.body.email || "").trim().toLowerCase();
+  const reason = String(req.body.reason || "").trim();
+  if (!email || reason.length < 20) throw require("../utils/http").httpError(400, "Provide your email and a clear appeal of at least 20 characters.");
+  const user = await User.findOne({ email });
+  if (!user || user.accountStatus !== "suspended") throw require("../utils/http").httpError(404, "No suspended account was found for this email.");
+  const existing = await AccountAppeal.findOne({ userId: user._id, status: "pending" });
+  if (existing) return res.json({ submitted: true, alreadyPending: true });
+  await AccountAppeal.create({ userId: user._id, email, reason });
+  res.status(201).json({ submitted: true });
+});
+
 function googleStatus(req, res) {
   res.json({ enabled: authService.isGoogleConfigured() });
 }
@@ -82,6 +111,10 @@ async function googleCallback(req, res) {
       throw error;
     }
     const result = await authService.finishGoogleSignIn({ code: req.query.code, state: req.query.state }, res);
+    if (result.mfaRequired) {
+      res.redirect(`${result.returnOrigin}/#mfa=${encodeURIComponent(result.challengeId)}&google=1`);
+      return;
+    }
     res.redirect(`${result.returnOrigin}/#google=success`);
   } catch (error) {
     const failureCode = error.oauthFailureCode || "oauth_internal";
@@ -93,7 +126,15 @@ async function googleCallback(req, res) {
         providerCode: error.oauthProviderCode || null
       }));
     }
-    res.redirect(`${getFrontendUrl()}/#google=failed&reason=${encodeURIComponent(failureCode)}`);
+    let failureOrigin;
+    try {
+      const state = req.query.state;
+      if (state) {
+        const payload = jwt.verify(state, process.env.JWT_SECRET, { issuer: "gallerio", algorithms: ["HS256"] });
+        failureOrigin = getFrontendUrl(payload.returnOrigin);
+      }
+    } catch {}
+    res.redirect(`${failureOrigin || getFrontendUrl()}/#google=failed&reason=${encodeURIComponent(failureCode)}`);
   }
 }
 
@@ -101,15 +142,19 @@ module.exports = {
   csrf,
   register,
   login,
+  verifyLoginMfa,
   logout,
   verifyEmail,
   resendVerification,
   forgotPassword,
   resetPassword,
+  verifyResetCode,
   changePassword,
   sessions,
   revokeSession,
   me,
+  updateMfa,
+  submitAppeal,
   googleStatus,
   googleStart,
   googleCallback

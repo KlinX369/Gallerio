@@ -52,10 +52,48 @@ function queuedChatKey(recipientId) {
 }
 
 function Dialog({ title, onClose, children, wide = false }) {
+  const dialogRef = useRef(null);
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    const previous = document.activeElement;
+    const dialog = dialogRef.current;
+    const firstFocusable = dialog?.querySelector("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])");
+    firstFocusable?.focus();
+    const handleKeyDown = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab" || !dialog) return;
+      const focusable = [...dialog.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")].filter(element => !element.disabled);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      if (previous instanceof HTMLElement) previous.focus();
+    };
+  }, []);
   return <div className="dashboard-modal-backdrop" onMouseDown={event => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    <section className={`dashboard-modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+    <section ref={dialogRef} className={`dashboard-modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
       <header className="dashboard-modal-heading">
         <h2>{title}</h2>
         <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}>
@@ -406,6 +444,7 @@ export default function UserDashboard({
 }) {
   const [activeView, setActiveView] = useState(() => dashboardViewFromHash(window.location.hash));
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mfaEnabled, setMfaEnabled] = useState(user?.mfaEnabled === true);
   const [media, setMedia] = useState([]);
   const [searchResults, setSearchResults] = useState({ media: [], albums: [] });
   const [mediaTotal, setMediaTotal] = useState(0);
@@ -452,7 +491,7 @@ export default function UserDashboard({
   const [searchTerm, setSearchTerm] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
   const [modal, setModal] = useState("");
-  const [albumForm, setAlbumForm] = useState({ name: "", description: "", type: "private" });
+  const [albumForm, setAlbumForm] = useState({ name: "", description: "", type: "private", coverPhotoId: null });
   const [contactEmail, setContactEmail] = useState("");
   const [shareForm, setShareForm] = useState({
     userId: "",
@@ -629,6 +668,18 @@ export default function UserDashboard({
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [refreshNotifications]);
+
+  function updateChatDraft(value) {
+    setChatText(value);
+    const recipientId = activeConversationContact?.id;
+    if (!recipientId) return;
+    try {
+      if (value) window.localStorage.setItem(`gallerio-chat-draft-${recipientId}`, value);
+      else window.localStorage.removeItem(`gallerio-chat-draft-${recipientId}`);
+    } catch {
+      // Draft storage can be unavailable in private browsing or restricted storage contexts.
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -810,7 +861,11 @@ export default function UserDashboard({
     setConversationId(null);
     chatMessagesRef.current = [];
     setChatMessages([]);
-    setChatText("");
+    try {
+      setChatText(window.localStorage.getItem(`gallerio-chat-draft-${contact.id}`) || "");
+    } catch {
+      setChatText("");
+    }
     setChatAttachment(null);
     setShowContactDetails(false);
     setContactDetails(null);
@@ -904,6 +959,11 @@ export default function UserDashboard({
         chatMessagesRef.current = nextMessages;
         setChatMessages(nextMessages);
         setChatText("");
+        try {
+          window.localStorage.removeItem(`gallerio-chat-draft-${activeConversationContact.id}`);
+        } catch {
+          // Draft storage can be unavailable in restricted browsing contexts.
+        }
         setChatAttachment(null);
         setPendingChatPhoto(null);
         setConversationContacts(current => current.map(contact => (
@@ -1402,6 +1462,17 @@ export default function UserDashboard({
     }
   }
 
+  async function updateMfa(enabled) {
+    try {
+      const result = await api("/api/auth/mfa", { method: "PUT", body: JSON.stringify({ enabled }) });
+      setMfaEnabled(result.enabled);
+      onUserUpdated?.({ ...user, mfaEnabled: result.enabled });
+      setSuccess(result.enabled ? "Email MFA enabled." : "Email MFA disabled.");
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
   async function openPhotoWrap(wrap) {
     setActivePhotoWrap(wrap);
     if (wrap.seenAt) return;
@@ -1642,7 +1713,7 @@ export default function UserDashboard({
           contactDetailsLoading={contactDetailsLoading}
           messages={chatMessages}
           message={chatText}
-          setMessage={setChatText}
+          setMessage={updateChatDraft}
           attachment={chatAttachment}
           setAttachment={setChatAttachment}
           pendingPhoto={pendingChatPhoto}
@@ -1683,6 +1754,8 @@ export default function UserDashboard({
           permissions={permissions}
           emailPreferences={emailPreferences}
           onEmailPreferenceChange={updateEmailPreference}
+          mfaEnabled={mfaEnabled}
+          onMfaChange={updateMfa}
           onRevoke={revokeConsent}
         />}
 
@@ -1744,7 +1817,7 @@ export default function UserDashboard({
         <p className="dialog-description">{albumDetail.album.description || (albumDetail.owned ? "Private collection" : "Shared collection")}</p>
         <div className="album-dialog-actions">
           {albumDetail.owned && <>
-            <button className="secondary-button" type="button" onClick={() => { setAlbumForm({ name: albumDetail.album.name, description: albumDetail.album.description || "", type: albumDetail.album.type }); setModal("edit-album"); }}>Edit album</button>
+            <button className="secondary-button" type="button"             onClick={() => { setAlbumForm({ name: albumDetail.album.name, description: albumDetail.album.description || "", type: albumDetail.album.type, coverPhotoId: albumDetail.album.coverPhotoId || null }); setModal("edit-album"); }}>Edit album</button>
             <button className="secondary-button" type="button" onClick={() => {             setShareForm({ userId: "", role: "viewer", view: true, upload: false, download: false, comment: false, expiresAt: "" }); setModal("share-album"); }}>Share album</button>
             <button className="danger-button" type="button" onClick={() => void deleteAlbum()}>Delete album</button>
           </>}
@@ -1835,6 +1908,10 @@ export default function UserDashboard({
       <form className="dashboard-form" onSubmit={saveAlbum}>
         <label>Album name<input value={albumForm.name} maxLength={120} required onChange={event => setAlbumForm(current => ({ ...current, name: event.target.value }))} /></label>
         <label>Description<textarea value={albumForm.description} maxLength={1000} rows={3} onChange={event => setAlbumForm(current => ({ ...current, description: event.target.value }))} /></label>
+        <label>Album cover<select value={albumForm.coverPhotoId || ""} onChange={event => setAlbumForm(current => ({ ...current, coverPhotoId: event.target.value || null }))}>
+          <option value="">Automatic / first photograph</option>
+          {(albumDetail?.items || []).map(item => <option value={item.assetId || item.id} key={item.assetId || item.id}>{item.originalName}</option>)}
+        </select></label>
         <div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setModal("")}>Cancel</button><button className="primary-button" type="submit">Save changes</button></div>
       </form>
     </Dialog>}
@@ -1896,7 +1973,11 @@ function AlbumGrid({ albums, onOpen, shared = false }) {
     {albums.map(album => {
       const isShared = shared || album.owned === false;
       return <article className="album-card" key={album.id}>
-      <div className="album-cover"><span className="material-symbols-outlined">collections_bookmark</span></div>
+      <div className="album-cover">
+        {album.coverPhotoId
+          ? <img src={mediaUrl(album.coverPhotoId, "thumbnail")} crossOrigin="use-credentials" alt="" />
+          : <span className="material-symbols-outlined">collections_bookmark</span>}
+      </div>
       <div className="album-card-copy"><div><h3>{album.name}</h3><p>{album.description || (isShared ? "Shared collection" : "Private collection")}</p></div>
         <span className="status-badge"><span className="material-symbols-outlined">{isShared ? "folder_shared" : "lock"}</span>{isShared ? album.role || "Shared" : "Private"}</span>
       </div>
@@ -2473,7 +2554,7 @@ function ActivityList({ events, compact = false }) {
   </article>)}</div>;
 }
 
-function PrivacyView({ overview, activity, permissions, emailPreferences, onEmailPreferenceChange, onRevoke }) {
+function PrivacyView({ overview, activity, permissions, emailPreferences, onEmailPreferenceChange, mfaEnabled, onMfaChange, onRevoke }) {
   return <div className="dashboard-stacks">
     <section className="overview-metrics">
       <article><span>Active album shares</span><strong>{overview?.activeShares ?? 0}</strong><small>Current access grants</small></article>
@@ -2496,6 +2577,13 @@ function PrivacyView({ overview, activity, permissions, emailPreferences, onEmai
       <label className="email-preference-row">
         <input type="checkbox" checked={emailPreferences.inactivityReminder === true} onChange={event => void onEmailPreferenceChange("inactivityReminder", event.target.checked)} />
         <span><strong>Occasional visit reminder</strong><small>After 14 days without a visit, receive a reminder at most once every 30 days. This is off until you enable it.</small></span>
+      </label>
+    </section>
+    <section className="dashboard-card">
+      <div className="section-heading"><div><h2>Sign-in protection</h2><span>Email MFA requires a six-digit code when signing in.</span></div></div>
+      <label className="email-preference-row">
+        <input type="checkbox" checked={mfaEnabled} onChange={event => void onMfaChange(event.target.checked)} />
+        <span><strong>Email MFA</strong><small>Google sign-in and password sign-in will require a one-time email code.</small></span>
       </label>
     </section>
     <section className="dashboard-card">

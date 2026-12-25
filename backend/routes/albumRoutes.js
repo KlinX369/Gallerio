@@ -60,7 +60,7 @@ router.get("/", asyncRoute(async (req, res) => {
   const shared = await Album.find({ _id: { $in: memberships.map(m => m.albumId) } });
   const membershipByAlbum = new Map(memberships.map(member => [String(member.albumId), member]));
   res.json({
-    owned: owned.map(album => ({ id: String(album._id), name: album.name, description: album.description, type: album.type })),
+    owned: owned.map(album => ({ id: String(album._id), name: album.name, description: album.description, type: album.type, coverPhotoId: album.coverPhotoId ? String(album.coverPhotoId) : null })),
     shared: shared.map(album => {
       const membership = membershipByAlbum.get(String(album._id));
       return {
@@ -68,6 +68,7 @@ router.get("/", asyncRoute(async (req, res) => {
         name: album.name,
         description: album.description,
         type: album.type,
+        coverPhotoId: album.coverPhotoId ? String(album.coverPhotoId) : null,
         role: membership.role,
         permissions: membership.permissions,
         expiresAt: membership.expiresAt
@@ -108,7 +109,6 @@ router.get("/:id", asyncRoute(async (req, res) => {
               assetId: "$asset._id",
               ownerId: "$asset.ownerId",
               originalName: "$asset.originalName",
-              price: "$asset.price",
               size: "$asset.size",
               width: "$asset.width",
               height: "$asset.height",
@@ -123,7 +123,7 @@ router.get("/:id", asyncRoute(async (req, res) => {
   const total = result?.total[0]?.count || 0;
   const activeItems = result?.items || [];
   res.json({
-    album: { id: String(album._id), name: album.name, description: album.description, type: album.type },
+    album: { id: String(album._id), name: album.name, description: album.description, type: album.type, coverPhotoId: album.coverPhotoId ? String(album.coverPhotoId) : null },
     page,
     limit,
     total,
@@ -133,7 +133,6 @@ router.get("/:id", asyncRoute(async (req, res) => {
       assetId: String(item.assetId),
       ownerId: String(item.ownerId),
       originalName: item.originalName,
-      price: item.price || "",
       size: item.size,
       width: item.width,
       height: item.height,
@@ -190,8 +189,18 @@ router.patch("/:id", asyncRoute(async (req, res) => {
     if (description.length > 1000) throw httpError(400, "Album description must be 1000 characters or fewer");
     album.description = description;
   }
+  if (req.body.coverPhotoId !== undefined) {
+    if (req.body.coverPhotoId === null || req.body.coverPhotoId === "") {
+      album.coverPhotoId = null;
+    } else {
+      if (!mongoose.isValidObjectId(req.body.coverPhotoId)) throw httpError(400, "A valid cover photograph is required");
+      const item = await AlbumItem.findOne({ albumId: album._id, assetId: req.body.coverPhotoId });
+      if (!item) throw httpError(400, "The album cover must be a photograph in this album");
+      album.coverPhotoId = req.body.coverPhotoId;
+    }
+  }
   await album.save();
-  res.json({ album: { id: String(album._id), name: album.name, description: album.description, type: album.type } });
+  res.json({ album: { id: String(album._id), name: album.name, description: album.description, type: album.type, coverPhotoId: album.coverPhotoId ? String(album.coverPhotoId) : null } });
 }));
 
 router.delete("/:id", asyncRoute(async (req, res) => {
@@ -344,7 +353,6 @@ router.get("/:id/items", asyncRoute(async (req, res) => {
       assetId: String(item.assetId._id),
       ownerId: String(item.assetId.ownerId),
       originalName: item.assetId.originalName,
-      price: item.assetId.price || "",
       size: item.assetId.size,
       width: item.assetId.width,
       height: item.assetId.height,

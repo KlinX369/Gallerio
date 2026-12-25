@@ -1,4 +1,6 @@
 require("dotenv").config();
+const { hydrateSecretFiles } = require("./src/config/runtimeSecrets");
+hydrateSecretFiles();
 const app = require("./src/app");
 const { connectDatabase } = require("./src/config/database");
 const { ensureStorageDirectories } = require("./src/config/storage");

@@ -4,7 +4,7 @@ const { httpError } = require("../../utils/http");
 async function authorizeMediaAccess({ userId, mediaId, action = "view", includeStorage = false, includeDetails = false }) {
   const fields = ["ownerId", "deletedAt"];
   if (includeStorage) fields.push("+storageKey", "+thumbnailKey", "+processedKey", "originalName");
-  if (includeDetails) fields.push("originalName", "price", "mimeType", "size", "width", "height", "createdAt");
+  if (includeDetails) fields.push("originalName", "mimeType", "size", "width", "height", "createdAt");
   const asset = await MediaAsset.findById(mediaId).select(fields.join(" "));
   if (!asset || asset.deletedAt) throw httpError(404, "Media not found");
   if (String(asset.ownerId) === String(userId)) return asset;

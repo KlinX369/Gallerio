@@ -1,3 +1,5 @@
+name: gallerio
+
 services:
   mongo:
     image: mongo:8.0
@@ -15,16 +17,26 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     restart: unless-stopped
-    env_file:
-      - ./backend/.env
     environment:
       NODE_ENV: production
       PORT: 5000
-      MONGODB_URI: mongodb://mongo:27017/gallerio
       UPLOAD_DIR: /data
+      MONGODB_URI_FILE: /run/secrets/mongodb_uri
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      SESSION_SECRET_FILE: /run/secrets/session_secret
+      GOOGLE_CLIENT_ID_FILE: /run/secrets/google_client_id
+      GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
+      BREVO_API_KEY_FILE: /run/secrets/brevo_api_key
       BACKEND_URL: ${BACKEND_URL:-http://localhost:8080}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
       FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-http://localhost:8080}
+    secrets:
+      - mongodb_uri
+      - jwt_secret
+      - session_secret
+      - google_client_id
+      - google_client_secret
+      - brevo_api_key
     volumes:
       - upload-data:/data
     depends_on:
@@ -58,6 +70,20 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+
+secrets:
+  mongodb_uri:
+    external: true
+  jwt_secret:
+    external: true
+  session_secret:
+    external: true
+  google_client_id:
+    external: true
+  google_client_secret:
+    external: true
+  brevo_api_key:
+    external: true
 
 volumes:
   mongo-data:

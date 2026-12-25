@@ -11,6 +11,78 @@ function fingerprintCode(peerConnection) {
     .then(digest => Array.from(new Uint8Array(digest).slice(0, 8), byte => byte.toString(16).padStart(2, "0")).join("").toUpperCase());
 }
 
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function base64ToBytes(value) {
+  const binary = atob(value);
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+
+async function generateCallKeyPair() {
+  return globalThis.crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey", "deriveBits"]);
+}
+
+async function deriveCallMediaKey(privateKey, remotePublicKey) {
+  const importedRemoteKey = await globalThis.crypto.subtle.importKey("spki", remotePublicKey, { name: "ECDH", namedCurve: "P-256" }, true, []);
+  const shared = await globalThis.crypto.subtle.deriveBits({ name: "ECDH", public: importedRemoteKey }, privateKey, 256);
+  const hkdfKey = await globalThis.crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  return globalThis.crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new TextEncoder().encode("gallerio-call-e2e-v1"), info: new TextEncoder().encode("media-encryption") },
+    hkdfKey,
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"]
+  );
+}
+
+function frameNonce(prefix, sequence) {
+  const nonce = new Uint8Array(12);
+  nonce.set(prefix);
+  new DataView(nonce.buffer).setBigUint64(4, BigInt(sequence), false);
+  return nonce;
+}
+
+async function installEncodedFrameEncryption(peer, key) {
+  const sendPrefix = globalThis.crypto.getRandomValues(new Uint8Array(4));
+  let sendSequence = 0;
+  for (const sender of peer.getSenders()) {
+    if (typeof sender.createEncodedStreams !== "function") throw new Error("Application-layer call encryption is not supported by this browser.");
+    const { readable, writable } = sender.createEncodedStreams();
+    const encryptTransform = new TransformStream({
+      async transform(frame, controller) {
+        const nonce = frameNonce(sendPrefix, sendSequence++);
+        const encrypted = new Uint8Array(await globalThis.crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, frame.data));
+        const output = new Uint8Array(12 + encrypted.byteLength);
+        output.set(nonce);
+        output.set(encrypted, 12);
+        frame.data = output.buffer;
+        controller.enqueue(frame);
+      }
+    });
+    readable.pipeThrough(encryptTransform).pipeTo(writable).catch(() => {});
+  }
+  for (const receiver of peer.getReceivers()) {
+    if (typeof receiver.createEncodedStreams !== "function") throw new Error("Application-layer call encryption is not supported by this browser.");
+    const { readable, writable } = receiver.createEncodedStreams();
+    const decryptTransform = new TransformStream({
+      async transform(frame, controller) {
+        const input = new Uint8Array(frame.data);
+        if (input.byteLength < 28) throw new Error("Invalid encrypted call frame");
+        const nonce = input.slice(0, 12);
+        const decrypted = await globalThis.crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce }, key, input.slice(12));
+        frame.data = decrypted;
+        controller.enqueue(frame);
+      }
+    });
+    readable.pipeThrough(decryptTransform).pipeTo(writable).catch(() => {});
+  }
+  return { encrypted: true };
+}
+
 const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
   const [call, setCall] = useState(null);
   const [incomingCall, setIncomingCall] = useState(null);
@@ -32,6 +104,10 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
   const pendingRemoteCandidates = useRef([]);
   const handledAnswerId = useRef("");
   const callEndedRef = useRef(false);
+  const callKeyPairRef = useRef(null);
+  const callMediaKeyRef = useRef(null);
+  const remoteCallPublicKeyRef = useRef(null);
+  const encryptionInstalledRef = useRef(false);
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -61,6 +137,10 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
     remoteDescriptionSet.current = false;
     pendingLocalCandidates.current = [];
     pendingRemoteCandidates.current = [];
+    callKeyPairRef.current = null;
+    callMediaKeyRef.current = null;
+    remoteCallPublicKeyRef.current = null;
+    encryptionInstalledRef.current = false;
   }, []);
 
   const makePeer = useCallback(async kind => {
@@ -90,6 +170,9 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
     localStreamRef.current = stream;
     setLocalStream(stream);
     stream.getTracks().forEach(track => peer.addTrack(track, stream));
+    if (!peer.getSenders().some(sender => typeof sender.createEncodedStreams === "function")) {
+      throw new Error("Application-layer call encryption is not supported by this browser.");
+    }
     peer.addEventListener("icecandidate", event => {
       if (!event.candidate) return;
       const currentCallId = callRef.current?.id || incomingRef.current?.id;
@@ -131,6 +214,28 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
     }
   }, []);
 
+  const sendApplicationKey = useCallback(async callId => {
+    if (!callKeyPairRef.current) callKeyPairRef.current = await generateCallKeyPair();
+    const publicKey = await globalThis.crypto.subtle.exportKey("spki", callKeyPairRef.current.publicKey);
+    await api(`/api/calls/${callId}/signals`, {
+      method: "POST",
+      body: JSON.stringify({ type: "key", payload: { publicKey: bytesToBase64(new Uint8Array(publicKey)) } })
+    });
+  }, []);
+
+  const receiveApplicationKey = useCallback(async publicKeyBase64 => {
+    if (!callKeyPairRef.current) callKeyPairRef.current = await generateCallKeyPair();
+    remoteCallPublicKeyRef.current = base64ToBytes(publicKeyBase64);
+    callMediaKeyRef.current = await deriveCallMediaKey(callKeyPairRef.current.privateKey, remoteCallPublicKeyRef.current);
+    if (peerRef.current && !encryptionInstalledRef.current) {
+      await installEncodedFrameEncryption(peerRef.current, callMediaKeyRef.current);
+      encryptionInstalledRef.current = true;
+      const rawMediaKey = await globalThis.crypto.subtle.exportKey("raw", callMediaKeyRef.current);
+      const keyDigest = await globalThis.crypto.subtle.digest("SHA-256", rawMediaKey);
+      setCallCode(Array.from(new Uint8Array(keyDigest).slice(0, 8), byte => byte.toString(16).padStart(2, "0")).join("").toUpperCase());
+    }
+  }, []);
+
   const startCall = useCallback(async (contact, kind) => {
     if (callRef.current || incomingRef.current || busyRef.current) return;
     busyRef.current = true;
@@ -152,6 +257,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
       signalCursor.current = "";
       updateCall(result.call);
       await flushLocalCandidates(result.call.id);
+      await sendApplicationKey(result.call.id);
     } catch (reason) {
       stopMedia();
       setCallError(reason.message || "Could not start the call.");
@@ -159,7 +265,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
       busyRef.current = false;
       setBusy(false);
     }
-  }, [flushLocalCandidates, makePeer, stopMedia, updateCall]);
+  }, [flushLocalCandidates, makePeer, sendApplicationKey, stopMedia, updateCall]);
 
   useImperativeHandle(ref, () => ({ startCall }), [startCall]);
 
@@ -188,6 +294,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
       setIncomingCall(null);
       updateCall(result.call);
       await flushLocalCandidates(pending.id);
+      await sendApplicationKey(pending.id);
     } catch (reason) {
       setCallError(reason.message || "Could not answer the call.");
       stopMedia();
@@ -195,7 +302,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
       busyRef.current = false;
       setBusy(false);
     }
-  }, [flushLocalCandidates, makePeer, setRemoteDescription, stopMedia, updateCall]);
+  }, [flushLocalCandidates, makePeer, sendApplicationKey, setRemoteDescription, stopMedia, updateCall]);
 
   const declineCall = useCallback(async () => {
     const pending = incomingRef.current;
@@ -327,6 +434,11 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
         for (const signal of result.signals) {
           signalCursor.current = signal.id;
           const peer = peerRef.current;
+          if (signal.type === "key") {
+            if (typeof signal.payload?.publicKey === "string") await receiveApplicationKey(signal.payload.publicKey);
+            continue;
+          }
+          if (signal.type !== "ice") continue;
           if (!peer || !remoteDescriptionSet.current) {
             pendingRemoteCandidates.current.push(signal.payload);
           } else {
@@ -343,7 +455,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
       active = false;
       window.clearInterval(timer);
     };
-  }, [call]);
+  }, [call, receiveApplicationKey]);
 
   useEffect(() => {
     if (!call) return undefined;

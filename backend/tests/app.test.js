@@ -253,12 +253,19 @@ test("Brevo sends reset and verification mail using its transactional email API"
     assert.equal(requestUrl, "https://api.brevo.com/v3/smtp/email");
     assert.equal(requestOptions.method, "POST");
     assert.equal(requestOptions.headers["api-key"], "test-brevo-key");
-    assert.deepEqual(JSON.parse(requestOptions.body), {
+    const payload = JSON.parse(requestOptions.body);
+    assert.deepEqual({
+      sender: payload.sender,
+      to: payload.to,
+      subject: payload.subject,
+      textContent: payload.textContent
+    }, {
       sender: { name: "Gallerio", email: "mail@example.invalid" },
       to: [{ email: "recipient@example.invalid" }],
       subject: "Reset your password",
       textContent: "Your secure reset code is 123456"
     });
+    assert.match(payload.htmlContent, /Gallerio/);
   } finally {
     global.fetch = previousFetch;
     if (previousApiKey === undefined) delete process.env.BREVO_API_KEY;

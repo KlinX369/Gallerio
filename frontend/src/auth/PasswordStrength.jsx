@@ -5,7 +5,7 @@ export default function PasswordStrength({ password }) {
   return <section className="password-strength" aria-label="Password requirements">
     <div className="strength-heading"><span>Password strength</span><strong className={`strength-label strength-${score}`}>{password ? label : "Not entered"}</strong></div>
     <div className="strength-meter" role="meter" aria-label="Password strength" aria-valuemin="0" aria-valuemax={PASSWORD_RULES.length} aria-valuenow={score}>
-      {PASSWORD_RULES.map((rule, index) => <span className={index < score ? `filled strength-${score}` : ""} key={rule.id}/>)}
+      <span className={`strength-meter-fill strength-${score}`} style={{ width: `${(score / PASSWORD_RULES.length) * 100}%` }} />
     </div>
     <ul className="password-rule-list">
       {PASSWORD_RULES.map(rule => {

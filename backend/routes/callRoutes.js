@@ -263,6 +263,22 @@ router.post("/:id/accept", callLimiter, asyncRoute(async (req, res) => {
 router.post("/:id/signals", signalLimiter, asyncRoute(async (req, res) => {
   const call = await callForUser(req.params.id, req.user._id);
   if (!liveStatuses.includes(call.status)) throw httpError(409, "This call has ended");
+  if (req.body.type === "key") {
+    if (!req.body.payload || typeof req.body.payload.publicKey !== "string"
+      || req.body.payload.publicKey.length < 40 || req.body.payload.publicKey.length > 4096) {
+      throw httpError(400, "Invalid application encryption key");
+    }
+    const recipientId = String(call.callerId) === String(req.user._id) ? call.calleeId : call.callerId;
+    await CallSignal.create({
+      callId: call._id,
+      senderId: req.user._id,
+      recipientId,
+      type: "key",
+      payload: { publicKey: req.body.payload.publicKey }
+    });
+    res.status(202).json({ accepted: true });
+    return;
+  }
   if (req.body.type !== "ice" || !req.body.payload || typeof req.body.payload.candidate !== "string"
       || req.body.payload.candidate.length > 4096
       || (req.body.payload.sdpMid !== null && req.body.payload.sdpMid !== undefined

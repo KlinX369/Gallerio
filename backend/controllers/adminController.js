@@ -1,5 +1,5 @@
 const mongoose = require("mongoose");
-const { User, Album, MediaAsset, Session, AuditLog } = require("../src/models");
+const { User, Album, MediaAsset, Session, AuditLog, AccountAppeal } = require("../src/models");
 const { asyncRoute, httpError } = require("../utils/http");
 
 function adminEmail() {
@@ -111,4 +111,83 @@ const updateUserStatus = asyncRoute(async (req, res) => {
   res.json({ user: publicUser(user) });
 });
 
-module.exports = { summary, listUsers, updateUserStatus };
+const updateUserQuota = asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, "User not found");
+  const storageQuota = Number(req.body.storageQuota);
+  if (!Number.isSafeInteger(storageQuota) || storageQuota < 0 || storageQuota > 5 * 1024 * 1024 * 1024) {
+    throw httpError(400, "Storage quota must be between 0 and 5 GB");
+  }
+  const user = await User.findById(req.params.id);
+  if (!user) throw httpError(404, "User not found");
+  user.storageQuota = storageQuota;
+  await user.save();
+  await AuditLog.create({ actorId: req.user._id, action: "admin.quota.updated", resourceType: "User", resourceId: user._id, metadata: { storageQuota } });
+  res.json({ user: publicUser(user) });
+});
+
+const activity = asyncRoute(async (req, res) => {
+  const events = await AuditLog.find().sort({ createdAt: -1 }).limit(100).select("actorId action resourceType resourceId createdAt metadata").populate("actorId", "displayName email");
+  res.json({ events: events.map(event => ({
+    id: String(event._id),
+    actor: event.actorId?.displayName || "System",
+    action: event.action,
+    resourceType: event.resourceType,
+    resourceId: event.resourceId ? String(event.resourceId) : null,
+    createdAt: event.createdAt,
+    metadata: event.metadata || {}
+  })) });
+});
+
+const security = asyncRoute(async (req, res) => {
+  const [sessions, suspended, unverified] = await Promise.all([
+    Session.countDocuments({ revokedAt: null, expiresAt: { $gt: new Date() } }),
+    User.countDocuments({ accountStatus: "suspended" }),
+    User.countDocuments({ emailVerifiedAt: null })
+  ]);
+  res.json({ security: { activeSessions: sessions, suspendedAccounts: suspended, unverifiedAccounts: unverified } });
+});
+
+const sharingAudits = asyncRoute(async (req, res) => {
+  const events = await AuditLog.find({ action: { $in: ["album.created", "album.deleted", "admin.user.suspended", "admin.user.reactivated"] } }).sort({ createdAt: -1 }).limit(100);
+  res.json({ audits: events.map(event => ({ id: String(event._id), action: event.action, resourceType: event.resourceType, resourceId: event.resourceId ? String(event.resourceId) : null, createdAt: event.createdAt })) });
+});
+
+const listAppeals = asyncRoute(async (req, res) => {
+  const appeals = await AccountAppeal.find().sort({ createdAt: -1 }).populate("userId", "displayName email accountStatus");
+  res.json({ appeals: appeals.map(appeal => ({
+    id: String(appeal._id),
+    userId: String(appeal.userId?._id || appeal.userId),
+    displayName: appeal.userId?.displayName || "Unknown",
+    email: appeal.email,
+    reason: appeal.reason,
+    status: appeal.status,
+    adminResponse: appeal.adminResponse,
+    createdAt: appeal.createdAt
+  })) });
+});
+
+const reviewAppeal = asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, "Appeal not found");
+  if (!["accepted", "rejected"].includes(req.body.status)) throw httpError(400, "Invalid appeal decision");
+  const appeal = await AccountAppeal.findById(req.params.id);
+  if (!appeal) throw httpError(404, "Appeal not found");
+  appeal.status = req.body.status;
+  appeal.adminResponse = String(req.body.adminResponse || "").slice(0, 2000);
+  appeal.reviewedBy = req.user._id;
+  appeal.reviewedAt = new Date();
+  await appeal.save();
+  if (req.body.status === "accepted") {
+    await User.updateOne({ _id: appeal.userId }, { $set: { accountStatus: "active" } });
+  }
+  await AuditLog.create({ actorId: req.user._id, action: `admin.appeal.${req.body.status}`, resourceType: "AccountAppeal", resourceId: appeal._id });
+  res.json({ appeal: { id: String(appeal._id), status: appeal.status } });
+});
+
+const exportAudit = asyncRoute(async (req, res) => {
+  const events = await AuditLog.find().sort({ createdAt: -1 }).limit(1000).select("action resourceType resourceId createdAt metadata");
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Content-Disposition", 'attachment; filename="gallerio-audit.json"');
+  res.send(JSON.stringify(events, null, 2));
+});
+
+module.exports = { summary, listUsers, updateUserStatus, updateUserQuota, activity, security, sharingAudits, exportAudit, listAppeals, reviewAppeal };

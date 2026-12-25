@@ -66,7 +66,14 @@ async function verifyEmailDelivery() {
   await getTransport().verify();
 }
 
-async function sendEmail({ to, subject, text }) {
+function gallerioEmailTemplate({ subject, text, otp, actionUrl, actionLabel }) {
+  const code = otp ? `<div style="margin:18px auto 8px;text-align:center"><div style="display:inline-block;padding:14px 18px;border:1px solid #d8deea;border-radius:10px;background:#f7f9fd;font-size:28px;font-weight:800;letter-spacing:.22em;color:#17203a">${String(otp).replace(/[^0-9]/g, "")}</div></div>` : "";
+  const action = actionUrl ? `<div style="text-align:center;margin:22px 0"><a href="${actionUrl}" style="display:inline-block;padding:12px 18px;border-radius:8px;background:#315bd2;color:#fff;text-decoration:none;font-weight:bold">${actionLabel || "Continue"}</a></div>` : "";
+  return `<!doctype html><html><body style="margin:0;background:#f3f5f8;font-family:Arial,sans-serif;color:#17203a"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:32px 14px"><table role="presentation" width="100%" style="max-width:560px;background:#fff;border:1px solid #e3e7ef;border-radius:12px;overflow:hidden"><tr><td style="padding:22px 26px;border-bottom:1px solid #edf0f5"><img src="cid:gallerio-logo" alt="Gallerio" width="46" height="46" style="vertical-align:middle;border-radius:10px"><span style="margin-left:10px;font-family:Georgia,serif;font-size:24px;font-weight:bold;vertical-align:middle">Gallerio</span></td></tr><tr><td style="padding:28px 26px"><h1 style="margin:0 0 8px;font-family:Georgia,serif;font-size:28px">${subject}</h1><p style="margin:0 0 14px;color:#69748a;line-height:1.55">${String(text).replace(/\n/g,"<br>")}</p>${code}${action}<p style="margin-top:22px;font-size:12px;color:#8790a2">This message was sent by Gallerio. If you did not request it, you can ignore it.</p></td></tr></table></td></tr></table></body></html>`;
+}
+
+async function sendEmail({ to, subject, text, otp, actionUrl, actionLabel }) {
+  const html = gallerioEmailTemplate({ subject, text, otp, actionUrl, actionLabel });
   const brevo = getBrevoConfig();
   if (brevo) {
     const response = await fetch("https://api.brevo.com/v3/smtp/email", {
@@ -79,7 +86,8 @@ async function sendEmail({ to, subject, text }) {
         sender: { name: brevo.sender.name, email: brevo.sender.address },
         to: [{ email: to }],
         subject,
-        textContent: text
+        textContent: text,
+        htmlContent: html
       })
     });
     if (!response.ok) {
@@ -89,7 +97,7 @@ async function sendEmail({ to, subject, text }) {
     }
     return;
   }
-  await getTransport().sendMail({ from: getSender(), to, subject, text });
+  await getTransport().sendMail({ from: getSender(), to, subject, text, html, attachments: [{ filename: "gallerio-logo.png", path: require("path").resolve(__dirname, "../../frontend/public/gallerio-logo.png"), cid: "gallerio-logo" }] });
 }
 
 module.exports = { sendEmail, verifyEmailDelivery };

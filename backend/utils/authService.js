@@ -3,7 +3,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 const { OAuth2Client } = require("google-auth-library");
-const { User, Session, OAuthTransaction } = require("../src/models");
+const { User, Session, OAuthTransaction, LoginChallenge } = require("../src/models");
 const { httpError } = require("./http");
 const { sendEmail } = require("./sendEmail");
 const { getFrontendUrl, getFrontendOrigins } = require("./urls");
@@ -12,19 +12,33 @@ const { findPendingCircleInvitation, acceptCircleInvitation } = require("../src/
 
 const oauthTransactions = new Map();
 
+function isLoopbackUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isProductionDeployment() {
+  const urls = [process.env.BACKEND_URL, process.env.FRONTEND_URL];
+  return process.env.NODE_ENV === "production" && !urls.some(isLoopbackUrl);
+}
+
 function cookieOptions(maxAge) {
-  const production = process.env.NODE_ENV === "production";
-  return { httpOnly: true, secure: production, sameSite: production ? "none" : "lax", maxAge, path: "/" };
+  const productionDeployment = isProductionDeployment();
+  return { httpOnly: true, secure: productionDeployment, sameSite: productionDeployment ? "none" : "lax", maxAge, path: "/" };
 }
 
 function setCsrfCookie(res) {
   const token = crypto.randomBytes(32).toString("hex");
-  const production = process.env.NODE_ENV === "production";
-  res.cookie("gallerio_csrf", token, { httpOnly: false, secure: production, sameSite: production ? "none" : "lax", path: "/" });
+  const productionDeployment = isProductionDeployment();
+  res.cookie("gallerio_csrf", token, { httpOnly: false, secure: productionDeployment, sameSite: productionDeployment ? "none" : "lax", path: "/" });
   return token;
 }
 
-async function registerAccount({ displayName, email, password, invitationToken, circleInvitationToken }, frontendOrigin) {
+async function registerAccount({ displayName, email, password, invitationToken, circleInvitationToken, mfaEnabled }, frontendOrigin) {
   if (!displayName || !email || !password) throw httpError(400, "Display name, email and password are required");
   if (!isStrongPassword(password)) throw httpError(400, "Password must be at least 12 characters and include uppercase, lowercase, number, and symbol characters");
   if (String(displayName).trim().length < 2 || String(displayName).trim().length > 80) throw httpError(400, "Display name must be between 2 and 80 characters");
@@ -38,6 +52,7 @@ async function registerAccount({ displayName, email, password, invitationToken, 
     displayName: String(displayName).trim(),
     email: normalizedEmail,
     passwordHash,
+    mfaEnabled: mfaEnabled === true,
     onboardingTourPending: true
   });
   try {
@@ -59,8 +74,46 @@ async function loginWithPassword({ email, password }, res) {
   if (!email || !password) throw httpError(400, "Email and password are required");
   const user = await User.findOne({ email: String(email).trim().toLowerCase() }).select("+passwordHash");
   if (!user || !await bcrypt.compare(password, user.passwordHash || "")) throw httpError(401, "Invalid email or password");
-  if (user.accountStatus !== "active") throw httpError(403, "Account is unavailable");
+  if (user.accountStatus !== "active") {
+    const error = httpError(403, "Your account is suspended.");
+    error.code = "account_suspended";
+    throw error;
+  }
   if (!user.emailVerifiedAt) throw httpError(403, "Verify your email address before signing in");
+  if (user.mfaEnabled) return issueLoginChallenge(user);
+  return createAuthenticatedSession(user, res);
+}
+
+async function issueLoginChallenge(user) {
+  const code = String(crypto.randomInt(100000, 1000000));
+  await LoginChallenge.deleteMany({ userId: user._id, consumedAt: null });
+  const challenge = await LoginChallenge.create({
+    userId: user._id,
+    codeHash: crypto.createHash("sha256").update(code).digest("hex"),
+    expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+  });
+  await sendEmail({
+    to: user.email,
+    subject: "Your Gallerio sign-in code",
+    text: `Your Gallerio MFA sign-in code is ${code}\n\nThis code expires in 10 minutes and can only be used once.`,
+    otp: code
+  });
+  return { mfaRequired: true, challengeId: String(challenge._id) };
+}
+
+async function verifyLoginChallenge({ challengeId, code }, res) {
+  if (!mongoose.isValidObjectId(challengeId) || !/^\d{6}$/.test(String(code))) throw httpError(400, "Enter a valid sign-in code");
+  const challenge = await LoginChallenge.findOne({
+    _id: challengeId,
+    consumedAt: null,
+    expiresAt: { $gt: new Date() }
+  }).select("+codeHash");
+  const codeHash = crypto.createHash("sha256").update(String(code)).digest("hex");
+  if (!challenge || challenge.codeHash !== codeHash) throw httpError(401, "Sign-in code is invalid or expired");
+  const user = await User.findById(challenge.userId);
+  if (!user || user.accountStatus !== "active") throw httpError(403, "Account is unavailable");
+  challenge.consumedAt = new Date();
+  await challenge.save();
   return createAuthenticatedSession(user, res);
 }
 
@@ -91,6 +144,7 @@ async function currentUser(user) {
     storageUsed: user.storageUsed,
     storageQuota: user.storageQuota,
     onboardingTourPending: user.onboardingTourPending === true,
+    mfaEnabled: user.mfaEnabled === true,
     isAdmin: user.role === "admin"
   };
 }
@@ -128,7 +182,9 @@ async function issueEmailVerification(user, frontendOrigin, invitationToken, cir
     await sendEmail({
       to: user.email,
       subject: "Verify your Gallerio account",
-      text: `Verify your Gallerio account:\n\n${getFrontendUrl(frontendOrigin)}/#verify=${token}${inviteQuery}${circleInviteQuery}\n\nThis link expires in 24 hours and can only be used once.`
+      text: `Verify your Gallerio account:\n\n${getFrontendUrl(frontendOrigin)}/#verify=${token}${inviteQuery}${circleInviteQuery}\n\nThis link expires in 24 hours and can only be used once.`,
+      actionUrl: `${getFrontendUrl(frontendOrigin)}/#verify=${token}${inviteQuery}${circleInviteQuery}`,
+      actionLabel: "Verify account"
     });
   } catch (error) {
     if (required || process.env.NODE_ENV === "production") throw httpError(503, "Account verification email could not be delivered");
@@ -189,7 +245,8 @@ async function requestPasswordReset(email, delivery = "link", frontendOrigin) {
         subject: "Reset your Gallerio password",
         text: delivery === "code"
           ? `Your Gallerio password reset code is ${resetSecret}\n\nThis code expires in 30 minutes and can only be used once.`
-          : `Reset your Gallerio password:\n\n${getFrontendUrl(frontendOrigin)}/#reset=${resetSecret}\n\nThis link expires in 30 minutes and can only be used once.`
+          : `Reset your Gallerio password:\n\n${getFrontendUrl(frontendOrigin)}/#reset=${resetSecret}\n\nThis link expires in 30 minutes and can only be used once.`,
+        ...(delivery === "code" ? { otp: resetSecret } : {})
       });
     } catch (error) {
       if (process.env.NODE_ENV === "production") throw httpError(503, "Password reset email could not be delivered");
@@ -228,6 +285,19 @@ async function resetPassword({ token, code, email, newPassword }) {
   return { reset: true };
 }
 
+async function verifyPasswordResetCode({ email, code }) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  if (!normalizedEmail || !/^\d{6}$/.test(String(code))) throw httpError(400, "Enter a valid six-digit reset code");
+  const codeHash = crypto.createHash("sha256").update(`${normalizedEmail}:${String(code)}`).digest("hex");
+  const user = await User.findOne({
+    email: normalizedEmail,
+    passwordResetCodeHash: codeHash,
+    passwordResetExpiresAt: { $gt: new Date() }
+  }).select("+passwordResetCodeHash +passwordResetExpiresAt");
+  if (!user) throw httpError(400, "Reset code is invalid or expired");
+  return { verified: true };
+}
+
 function isStrongPassword(password) {
   return typeof password === "string"
     && password.length >= 12
@@ -260,7 +330,7 @@ function googleCallbackUrl() {
   try {
     const parsed = new URL(backendUrl);
     if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error("Invalid URL");
-    if (process.env.NODE_ENV === "production" && parsed.protocol !== "https:") throw new Error("HTTPS is required");
+    if (process.env.NODE_ENV === "production" && parsed.protocol !== "https:" && !isLoopbackUrl(backendUrl)) throw new Error("HTTPS is required");
     origin = parsed.origin;
   } catch {
     const error = httpError(503, "Google sign-in callback URL is invalid");
@@ -413,7 +483,8 @@ async function finishGoogleSignIn({ code, state }, res) {
     });
   } else {
     if (user.accountStatus !== "active") {
-      const error = httpError(403, "Account is unavailable");
+      const error = httpError(403, "Your account is suspended.");
+      error.code = "account_suspended";
       error.oauthFailureCode = "account_unavailable";
       throw error;
     }
@@ -421,10 +492,15 @@ async function finishGoogleSignIn({ code, state }, res) {
     if (!user.emailVerifiedAt) user.emailVerifiedAt = new Date();
     await user.save();
   }
+  const returnOrigin = getFrontendOrigins().includes(payload.returnOrigin) ? payload.returnOrigin : getFrontendUrl();
+  if (user.mfaEnabled) {
+    const challenge = await issueLoginChallenge(user);
+    return { mfaRequired: true, challengeId: challenge.challengeId, returnOrigin };
+  }
   await createAuthenticatedSession(user, res);
   return {
     user: { id: String(user._id), displayName: user.displayName, email: user.email },
-    returnOrigin: getFrontendOrigins().includes(payload.returnOrigin) ? payload.returnOrigin : getFrontendUrl()
+    returnOrigin
   };
 }
 
@@ -433,4 +509,4 @@ function safeGoogleProviderCode(error) {
   return typeof value === "string" && /^[a-zA-Z0-9_.-]{1,80}$/.test(value) ? value : null;
 }
 
-module.exports = { setCsrfCookie, registerAccount, loginWithPassword, logout, currentUser, listSessions, revokeSession, changePassword, verifyEmail, resendVerification, requestPasswordReset, resetPassword, isStrongPassword, isGoogleConfigured, beginGoogleSignIn, finishGoogleSignIn };
+module.exports = { setCsrfCookie, registerAccount, loginWithPassword, verifyLoginChallenge, logout, currentUser, listSessions, revokeSession, changePassword, verifyEmail, resendVerification, requestPasswordReset, resetPassword, verifyPasswordResetCode, isStrongPassword, isGoogleConfigured, beginGoogleSignIn, finishGoogleSignIn };

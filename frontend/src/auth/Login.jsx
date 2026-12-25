@@ -46,6 +46,11 @@ export default function Login({
   const [error, setError] = useState(googleFailureMessage);
   const [notice, setNotice] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("google") === "success" ? "Google sign-in completed." : "");
   const [googleEnabled, setGoogleEnabled] = useState(true);
+  const [challengeId, setChallengeId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("mfa") || "");
+  const [mfaCode, setMfaCode] = useState("");
+  const [appealOpen, setAppealOpen] = useState(false);
+  const [appealReason, setAppealReason] = useState("");
+  const [appealSent, setAppealSent] = useState(false);
 
   useEffect(() => {
     api("/api/auth/google/status")
@@ -62,7 +67,41 @@ export default function Login({
     setError("");
     setNotice("");
     try {
-      await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: email.trim(), password }) });
+      const result = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: email.trim(), password }) });
+      if (result?.mfaRequired) {
+        setChallengeId(result.challengeId);
+        setNotice("A sign-in code was sent to your email.");
+        return;
+      }
+      await onLoggedIn();
+    } catch (reason) {
+      setError(reason.message);
+      if (/suspended/i.test(reason.message)) setAppealOpen(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitAppeal(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/auth/appeal", { method: "POST", body: JSON.stringify({ email: email.trim(), reason: appealReason }) });
+      setAppealSent(true);
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyMfa(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/auth/login/mfa", { method: "POST", body: JSON.stringify({ challengeId, code: mfaCode }) });
       await onLoggedIn();
     } catch (reason) {
       setError(reason.message);
@@ -71,28 +110,39 @@ export default function Login({
     }
   }
 
-  return <main className="auth-page">
-    <section className="auth-frame">
-      <aside className="auth-art">
-        <div className="auth-logo"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div>
-        <div className="auth-art-copy"><span>PRIVATE MEMORY VAULT</span><h1>Keep moments.<br/>Choose who sees.</h1><p>Your photographs remain private until you decide to share them.</p></div>
-        <div className="auth-art-foot"><span className="status-dot"/>Encrypted session protection</div>
-      </aside>
-      <form className="auth-form" onSubmit={submit}>
-        <div className="auth-mobile-logo"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div>
-        <header><span>Welcome back</span><h2>Sign in</h2><p>Access your private photo vault.</p></header>
+  if (challengeId) return <main className="auth-page glass-auth-page"><section className="auth-frame glass-auth-frame"><form className="auth-form glass-auth-form" onSubmit={verifyMfa}>
+    <div className="glass-auth-logo"><img src="/gallerio-logo.png" alt="Gallerio" /></div>
+    <header><h1>Enter sign-in code</h1><p>The six-digit code was sent to your email and expires in 10 minutes.</p></header>
+    {(authNotice || notice) && <div className="form-success" role="status">{authNotice || notice}</div>}
+    {error && <div className="form-error" role="alert">{error}</div>}
+    <label>Six-digit code<input inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={mfaCode} onChange={event => setMfaCode(event.target.value.replace(/\D/g, "").slice(0, 6))} required autoComplete="one-time-code"/></label>
+    <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? "Verifying…" : "Verify and sign in"}</button>
+  </form></section></main>;
+
+  return <main className="auth-page glass-auth-page">
+    <section className="auth-frame glass-auth-frame">
+      <form className="auth-form glass-auth-form" onSubmit={submit}>
+        <div className="glass-auth-logo"><img src="/gallerio-logo.png" alt="Gallerio" /></div>
+        <header><h1>Welcome back</h1></header>
         {(authNotice || notice) && <div className="form-success dashboard-alert" role="status">{authNotice || notice}{authNotice && <button type="button" aria-label="Dismiss message" onClick={onDismissAuthNotice}><span className="material-symbols-outlined">close</span></button>}</div>}
         {(authError || error) && <div className="form-error dashboard-alert" role="alert">{authError || error}{authError && <button type="button" aria-label="Dismiss error" onClick={onDismissAuthError}><span className="material-symbols-outlined">close</span></button>}</div>}
         {hasPendingInvite && <div className="form-success" role="status">You have a trusted-contact invitation. Sign in or create an account using the invited email; email verification is required before acceptance.</div>}
         {hasPendingCircleInvite && <div className="form-success" role="status">You have a private circle invitation. Sign in or create an account using the invited email; email verification is required before joining.</div>}
         {!googleEnabled && <p className="muted-copy" role="status">Google sign-in is temporarily unavailable. You can still sign in with email.</p>}
-        {googleEnabled && <a className="google-button" href={googleSignInUrl()}><GoogleMark/>Continue with Google</a>}
-        {googleEnabled && <div className="auth-divider"><span>or use email</span></div>}
-        <label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" required autoComplete="email"/></label>
-        <label>Password<div className="password-field"><input type={visible ? "text" : "password"} value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password" required autoComplete="current-password"/><button type="button" onClick={() => setVisible(value => !value)} aria-label={visible ? "Hide password" : "Show password"}><span className="material-symbols-outlined">{visible ? "visibility_off" : "visibility"}</span></button></div></label>
+        <label className="glass-field"><span className="material-symbols-outlined">mail</span><span className="glass-field-separator"/><input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="Email" required autoComplete="email"/></label>
+        <label className="glass-field"><span className="material-symbols-outlined">lock</span><span className="glass-field-separator"/><input type={visible ? "text" : "password"} value={password} onChange={event => setPassword(event.target.value)} placeholder="Password" required autoComplete="current-password"/><button type="button" onClick={() => setVisible(value => !value)} aria-label={visible ? "Hide password" : "Show password"}><span className="material-symbols-outlined">{visible ? "visibility_off" : "visibility"}</span></button></label>
         <button type="button" className="forgot-link" onClick={onForgot}>Forgot password?</button>
-        <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-        <p className="auth-switch">New to Gallerio? <button type="button" onClick={onRegister}>Create an account</button></p>
+        {appealOpen && <section className="suspension-appeal">
+          <strong>Account suspended</strong>
+          {appealSent ? <p role="status">Your appeal was submitted for review.</p> : <form onSubmit={submitAppeal}>
+            <textarea value={appealReason} onChange={event => setAppealReason(event.target.value)} minLength={20} maxLength={2000} required placeholder="Explain why this suspension should be reviewed." />
+            <button type="submit" disabled={busy || !email}>Submit appeal</button>
+          </form>}
+        </section>}
+        <button className="glass-primary auth-submit" type="submit" disabled={busy}><span>{busy ? "Signing in…" : "Sign in"}</span><b>→</b></button>
+        {googleEnabled && <div className="glass-auth-divider"><span/><em>OR</em><span/></div>}
+        {googleEnabled && <a className="glass-google-button" href={googleSignInUrl()}><GoogleMark/><i/><strong>Continue with Google</strong></a>}
+        <p className="glass-auth-switch"><button type="button" onClick={onRegister}>Create account</button></p>
       </form>
     </section>
   </main>;

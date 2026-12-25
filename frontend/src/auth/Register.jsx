@@ -22,6 +22,7 @@ export default function Register({ onRegistered, onLogin, invitationToken, circl
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [googleEnabled, setGoogleEnabled] = useState(true);
+  const [mfaEnabled, setMfaEnabled] = useState(false);
 
   useEffect(() => {
     api("/api/auth/google/status")
@@ -44,6 +45,7 @@ export default function Register({ onRegistered, onLogin, invitationToken, circl
           displayName: displayName.trim(),
           email: email.trim(),
           password,
+          mfaEnabled,
           ...(invitationToken ? { invitationToken } : {}),
           ...(circleInvitationToken ? { circleInvitationToken } : {})
         })
@@ -60,25 +62,25 @@ export default function Register({ onRegistered, onLogin, invitationToken, circl
     }
   }
 
-  return <main className="auth-page"><section className="auth-frame">
-    <aside className="auth-art"><div className="auth-logo"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div><div className="auth-art-copy"><span>YOUR PRIVATE COLLECTION</span><h1>Preserve what<br/>matters most.</h1><p>Create albums, invite trusted people and share only what you choose.</p></div><div className="auth-art-foot"><span className="status-dot"/>Private by default</div></aside>
-    <form className="auth-form register-form" onSubmit={submit}>
-      <div className="auth-mobile-logo"><img src="/favicon-96x96.png" alt="" /><span>Gallerio</span></div><header><span>Start your vault</span><h2>Create account</h2><p>Set up a private Gallerio profile.</p></header>
+  return <main className="auth-page glass-auth-page"><section className="auth-frame glass-auth-frame">
+    <form className="auth-form glass-auth-form register-glass-form" onSubmit={submit}>
+      <div className="glass-auth-logo"><img src="/gallerio-logo.png" alt="Gallerio" /></div><header><h1>Create your account</h1></header>
       {invitationToken && <div className="form-success" role="status">You have a trusted-contact invitation. Register using the invited email address; verification is required before acceptance.</div>}
       {circleInvitationToken && <div className="form-success" role="status">You have a private circle invitation. Register using the invited email address; verification is required before joining.</div>}
       {success && <div className="form-success" role="status">{success}</div>}
       {error && <div className="form-error" role="alert">{error}</div>}
-      {googleEnabled && <a className="google-button" href={googleSignInUrl()}><GoogleMark/>Continue with Google</a>}
-      {googleEnabled && <div className="auth-divider"><span>or register with email</span></div>}
-      <label>Display name<input value={displayName} onChange={event => setDisplayName(event.target.value)} placeholder="Your name" maxLength={80} required autoComplete="name"/></label>
-      <label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" required autoComplete="email" spellCheck="false"/></label>
-      <label>Password<div className="password-field"><input type={visible ? "text" : "password"} value={password} onChange={event => setPassword(event.target.value)} placeholder="At least 12 characters" required minLength={12} autoComplete="new-password"/><button type="button" onClick={() => setVisible(value => !value)} aria-label={visible ? "Hide passwords" : "Show passwords"}><span className="material-symbols-outlined">{visible ? "visibility_off" : "visibility"}</span></button></div></label>
+      <label className="glass-field"><span className="material-symbols-outlined">person</span><span className="glass-field-separator"/><input value={displayName} onChange={event => setDisplayName(event.target.value)} placeholder="Full name" maxLength={80} required autoComplete="name"/></label>
+      <label className="glass-field"><span className="material-symbols-outlined">mail</span><span className="glass-field-separator"/><input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="Email" required autoComplete="email" spellCheck="false"/></label>
+      <label className="glass-field"><span className="material-symbols-outlined">lock</span><span className="glass-field-separator"/><input type={visible ? "text" : "password"} value={password} onChange={event => setPassword(event.target.value)} placeholder="Password" required minLength={12} autoComplete="new-password"/><button type="button" onClick={() => setVisible(value => !value)} aria-label={visible ? "Hide passwords" : "Show passwords"}><span className="material-symbols-outlined">{visible ? "visibility_off" : "visibility"}</span></button></label>
       <PasswordStrength password={password} />
-      <label>Confirm password<input type={visible ? "text" : "password"} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Repeat your password" required minLength={12} autoComplete="new-password"/></label>
+      <label className="glass-field"><span className="material-symbols-outlined">lock</span><span className="glass-field-separator"/><input type={visible ? "text" : "password"} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Confirm password" required minLength={12} autoComplete="new-password"/></label>
+      <label className="mfa-option"><input type="checkbox" checked={mfaEnabled} onChange={event => setMfaEnabled(event.target.checked)} /> Enable email MFA for sign-in</label>
       {success
-        ? <button className="primary-button auth-submit" type="button" onClick={onRegistered}>Continue to sign in</button>
-        : <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? "Creating account…" : "Create account"}</button>}
-      <p className="auth-switch">Already have an account? <button type="button" onClick={onLogin}>Sign in</button></p>
+        ? <button className="glass-primary auth-submit" type="button" onClick={onRegistered}><span>Continue to sign in</span><b>→</b></button>
+        : <button className="glass-primary auth-submit" type="submit" disabled={busy}><span>{busy ? "Creating account…" : "Create account"}</span><b>→</b></button>}
+      <p className="glass-auth-switch">Already have an account? <button type="button" onClick={onLogin}>Sign in</button></p>
+      {googleEnabled && <div className="glass-auth-divider"><span/><em>OR</em><span/></div>}
+      {googleEnabled && <a className="glass-google-button" href={googleSignInUrl()}><GoogleMark/><i/><strong>Continue with Google</strong></a>}
     </form>
   </section></main>;
 }

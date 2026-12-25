@@ -25,7 +25,9 @@ const userSchema = new mongoose.Schema({
   passwordResetTokenHash: { type: String, select: false, default: null },
   passwordResetExpiresAt: { type: Date, select: false, default: null },
   passwordResetCodeHash: { type: String, select: false, default: null },
-  googleId: { type: String, unique: true, sparse: true, select: false }
+  googleId: { type: String, unique: true, sparse: true, select: false },
+  mfaEnabled: { type: Boolean, default: false },
+  mfaEmailVerifiedAt: { type: Date, default: null }
 }, baseOptions);
 userSchema.index({ accountStatus: 1, "emailPreferences.activityDigest": 1 });
 userSchema.index({ accountStatus: 1, "emailPreferences.inactivityReminder": 1 });
@@ -38,6 +40,26 @@ const sessionSchema = new mongoose.Schema({
   userAgent: { type: String, default: null },
   ipHash: { type: String, default: null }
 }, baseOptions);
+
+const accountAppealSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  email: { type: String, required: true, lowercase: true, trim: true },
+  reason: { type: String, required: true, trim: true, maxlength: 2000 },
+  status: { type: String, enum: ["pending", "accepted", "rejected"], default: "pending", index: true },
+  adminResponse: { type: String, trim: true, maxlength: 2000, default: "" },
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+  reviewedAt: { type: Date, default: null }
+}, baseOptions);
+accountAppealSchema.index({ userId: 1, status: 1 });
+
+const loginChallengeSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  codeHash: { type: String, required: true, select: false },
+  expiresAt: { type: Date, required: true },
+  consumedAt: { type: Date, default: null },
+  method: { type: String, enum: ["email"], default: "email" }
+}, baseOptions);
+loginChallengeSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 const connectionSchema = new mongoose.Schema({
   userA: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
@@ -150,7 +172,6 @@ albumMemberSchema.index({ albumId: 1, userId: 1 }, { unique: true });
 const mediaSchema = new mongoose.Schema({
   ownerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
   originalName: { type: String, maxlength: 255, required: true },
-  price: { type: String, trim: true, maxlength: 80, default: "" },
   storageKey: { type: String, required: true, select: false },
   thumbnailKey: { type: String, required: true, select: false },
   processedKey: { type: String, required: true, select: false },
@@ -329,6 +350,8 @@ photoWrapSchema.index({ userId: 1, period: 1, startsAt: 1 }, { unique: true });
 module.exports = {
   User: mongoose.models.User || mongoose.model("User", userSchema),
   Session: mongoose.models.Session || mongoose.model("Session", sessionSchema),
+  LoginChallenge: mongoose.models.LoginChallenge || mongoose.model("LoginChallenge", loginChallengeSchema),
+  AccountAppeal: mongoose.models.AccountAppeal || mongoose.model("AccountAppeal", accountAppealSchema),
   Connection: mongoose.models.Connection || mongoose.model("Connection", connectionSchema),
   Invitation: mongoose.models.Invitation || mongoose.model("Invitation", invitationSchema),
   Circle: mongoose.models.Circle || mongoose.model("Circle", circleSchema),

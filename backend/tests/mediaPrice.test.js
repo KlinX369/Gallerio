@@ -5,7 +5,7 @@ const request = require("supertest");
 const app = require("../src/app");
 const { MediaAsset, Session, User } = require("../src/models");
 
-test("photo owners can update optional price metadata", async () => {
+test("photo owners cannot add removed price metadata", async () => {
   const originals = {
     mediaFindOne: MediaAsset.findOne,
     sessionFindOne: Session.findOne,
@@ -16,7 +16,6 @@ test("photo owners can update optional price metadata", async () => {
   const assetId = "507f1f77bcf86cd799439012";
   const asset = {
     _id: assetId,
-    price: "",
     async save() { this.saved = true; }
   };
   let filter;
@@ -37,11 +36,9 @@ test("photo owners can update optional price metadata", async () => {
       .set("X-CSRF-Token", "test-csrf")
       .send({ price: "  $40.00  " });
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(response.body, { id: assetId, price: "$40.00" });
-    assert.equal(filter.ownerId, userId);
-    assert.equal(filter.deletedAt, null);
-    assert.equal(asset.saved, true);
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error, "Price metadata is no longer supported");
+    assert.equal(asset.saved, undefined);
   } finally {
     MediaAsset.findOne = originals.mediaFindOne;
     Session.findOne = originals.sessionFindOne;

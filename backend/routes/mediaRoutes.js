@@ -112,7 +112,6 @@ async function saveUploadedFile(file, userId, albumId, caption, setAsProfilePhot
       id: String(asset._id),
       ownerId: String(asset.ownerId),
       originalName: asset.originalName,
-      price: asset.price || "",
       width: asset.width,
       height: asset.height,
       size: asset.size,
@@ -148,7 +147,6 @@ router.get("/", asyncRoute(async (req, res) => {
       id: String(asset._id),
       ownerId: String(asset.ownerId),
       originalName: asset.originalName,
-      price: asset.price || "",
       mimeType: asset.mimeType,
       size: asset.size,
       width: asset.width,
@@ -252,7 +250,6 @@ router.get("/:id/details", asyncRoute(async (req, res) => {
     id: String(asset._id),
     ownerId: String(asset.ownerId),
     originalName: asset.originalName,
-    price: asset.price || "",
     mimeType: asset.mimeType,
     size: asset.size,
     width: asset.width,
@@ -262,22 +259,8 @@ router.get("/:id/details", asyncRoute(async (req, res) => {
 }));
 
 router.patch("/:id", asyncRoute(async (req, res) => {
-  if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, "Photograph not found");
-  const asset = await MediaAsset.findOne({
-    _id: req.params.id,
-    ownerId: req.user._id,
-    deletedAt: null
-  });
-  if (!asset) throw httpError(404, "Photograph not found");
-  if (req.body.price !== undefined) {
-    const price = req.body.price === null ? "" : String(req.body.price).trim();
-    if (price.length > 80) throw httpError(400, "Price information must be 80 characters or fewer");
-    asset.price = price;
-  } else {
-    throw httpError(400, "No photograph details were provided");
-  }
-  await asset.save();
-  res.json({ id: String(asset._id), price: asset.price });
+  if (req.body.price !== undefined) throw httpError(400, "Price metadata is no longer supported");
+  throw httpError(400, "No photograph details were provided");
 }));
 
 async function getLikeSummary(assetId, userId) {

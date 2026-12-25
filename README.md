@@ -11,9 +11,21 @@ The Compose stack keeps MongoDB records and uploaded media in the named `mongo-d
 
 For a public deployment, configure `BACKEND_URL`, `FRONTEND_URL`, and `FRONTEND_ORIGINS` for the public site/API origins and terminate HTTPS at the deployment's reverse proxy. Browser push and microphone recording require a secure context (HTTPS, or localhost).
 
+### Persistent media recommendation
+
+MongoDB is appropriate for media metadata and URLs/keys, not for reliable storage of large raw image binaries. Gallerio's backend should remain the authorization boundary and stream media from:
+
+- **Best low-cost option:** an S3-compatible object store (Cloudflare R2 free tier/other free tier) plus MongoDB records containing the object key or URL. Configure lifecycle/backups and private signed access.
+- **Simplest single-instance option:** a persistent disk mounted at `/data`, with MongoDB storing `/data`-relative keys. This can be free on a self-hosted server or limited on hosted free tiers; it does not scale across multiple backend hosts.
+- **Avoid:** MongoDB GridFS for this application's primary media store unless intentionally chosen, and avoid `data:` URLs or public third-party anonymous hosts for private media.
+
+MongoDB also must be managed separately (Atlas free-tier or local persistent Docker volume). Storing only a URL in MongoDB does not guarantee persistence: the URL's target must exist and remain available, CORS/private cookies must work across devices, and disk/object deletion is independent of MongoDB. Production media should be backed up and restored together with MongoDB references.
+
 For transactional email on Render, configure `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` on the backend service. Production session and CSRF cookies are secure and use `SameSite=None` so the frontend can authenticate against a separately hosted API.
 
 Uploaded originals, thumbnails, and processed media are stored on the backend filesystem. The Docker Compose setup persists these files in `upload-data`; for Render, attach a persistent disk mounted at `/data` so the Dockerfile's `UPLOAD_DIR=/data` remains available across deploys and restarts. Do not use an ephemeral filesystem for user media.
+
+For deployments that may scale to multiple backend instances or move between hosts, use S3-compatible object storage rather than relying on a local named volume or disk. MongoDB metadata and uploaded object keys must use the same deployment and backup policy. Until object storage is configured, a persistent disk is acceptable for a single backend instance, but is not a substitute for backups or cross-instance shared storage.
 
 Set `VITE_SITE_URL` to the public frontend origin when building the frontend (for Docker Compose, provide it in the shell or a root `.env` file). It is used in canonical and social-sharing metadata; the default `http://localhost:8080` is only suitable for local Compose testing.
 

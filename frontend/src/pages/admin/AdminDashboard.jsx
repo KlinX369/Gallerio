@@ -1,24 +1,60 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, profilePhotoUrl } from "../../api";
 
+const sections = [
+  { id: "overview", icon: "monitoring", label: "System overview" },
+  { id: "accounts", icon: "manage_accounts", label: "User accounts" },
+  { id: "storage", icon: "hard_drive", label: "Storage & quotas" },
+  { id: "trust", icon: "gavel", label: "Trust & safety" },
+  { id: "audits", icon: "link", label: "Share link audits" },
+  { id: "activity", icon: "history", label: "Activity log" }
+];
+
 export default function AdminDashboard({ user, onLogout, theme, onToggleTheme }) {
+  const [section, setSection] = useState("overview");
   const [summary, setSummary] = useState(null);
+  const [recentActivity, setRecentActivity] = useState([]);
   const [users, setUsers] = useState([]);
-  const [selected, setSelected] = useState(null);
+  const [activity, setActivity] = useState([]);
+  const [security, setSecurity] = useState(null);
+  const [audits, setAudits] = useState([]);
+  const [appeals, setAppeals] = useState([]);
+  const [, setSelected] = useState(null);
+  const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   async function load() {
     try {
-      const [data, accountData] = await Promise.all([api("/api/admin/summary"), api("/api/admin/users")]);
-      setSummary(data.summary);
+      const [overview, accountData] = await Promise.all([api("/api/admin/summary"), api("/api/admin/users")]);
+      setSummary(overview.summary);
+      setRecentActivity(overview.recentActivity || []);
       setUsers(accountData.users);
       setSelected(accountData.users[0] || null);
-    } catch (reason) { setError(reason.message); }
+    } catch (reason) {
+      setError(reason.message);
+    }
   }
+
+  async function loadSection(next) {
+    setSection(next);
+    setMobileNavOpen(false);
+    try {
+      if (next === "activity") setActivity((await api("/api/admin/activity")).events);
+      if (next === "trust") {
+        setSecurity((await api("/api/admin/security")).security);
+        setAppeals((await api("/api/admin/appeals")).appeals);
+      }
+      if (next === "audits") setAudits((await api("/api/admin/sharing-audits")).audits);
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
   useEffect(() => {
     queueMicrotask(() => { void load(); });
   }, []);
+
   useEffect(() => {
     if (!mobileNavOpen) return undefined;
     const previousOverflow = document.body.style.overflow;
@@ -33,10 +69,58 @@ export default function AdminDashboard({ user, onLogout, theme, onToggleTheme })
     };
   }, [mobileNavOpen]);
 
+  const filteredUsers = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return users;
+    return users.filter(account => account.displayName.toLowerLowerCase().includes(needle) || account.email.toLowerCase().includes(needle));
+  }, [query, users]);
+
   async function updateStatus(account, status) {
-    try { await api(`/api/admin/users/${account.id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }); await load(); }
-    catch (reason) { setError(reason.message); }
+    try {
+      await api(`/api/admin/users/${account.id}/status`, { method: "PATCH", body: JSON.stringify({ status }) });
+      await load();
+      setError("");
+    } catch (reason) {
+      setError(reason.message);
+    }
   }
+
+  async function updateQuota(account, storageQuota) {
+    try {
+      await api(`/api/admin/users/${account.id}/quota`, { method: "PATCH", body: JSON.stringify({ storageQuota }) });
+      await load();
+      setError("");
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
+  async function reviewAppeal(id, status) {
+    try {
+      await api(`/api/admin/appeals/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+      setAppeals(current => current.map(appeal => appeal.id === id ? { ...appeal, status } : appeal));
+      await load();
+      setError("");
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
+  async function exportAudit() {
+    try {
+      const response = await api("/api/admin/export", { method: "POST" });
+      const blob = new Blob([JSON.stringify(response, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "gallerio-audit.json";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
   async function logout() {
     await api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
     await onLogout();
@@ -44,30 +128,64 @@ export default function AdminDashboard({ user, onLogout, theme, onToggleTheme })
 
   const metrics = summary ? [
     ["Active vaults", summary.activeUsers, "group"],
-    ["Encrypted storage", `${Math.round(summary.storageUsed / 1073741824)} GB`, "cloud_done"],
+    ["Storage allocated", `${(summary.storageQuota / 1073741824).toFixed(1)} GB`, "cloud_done"],
     ["Photo assets", summary.photoCount, "photo_library"],
     ["Suspended accounts", summary.suspendedUsers, "gavel"]
   ] : [];
 
-  return <div className={`dashboard-shell admin-shell${mobileNavOpen ? " mobile-menu-open" : ""}`}>
-    {mobileNavOpen && <button className="mobile-menu-backdrop" type="button" aria-label="Dismiss navigation overlay" onClick={() => setMobileNavOpen(false)} />}
-    <aside className={`sidebar${mobileNavOpen ? " is-open" : ""}`} id="admin-sidebar">
-      <div className="brand"><div className="brand-icon"><img src="/favicon-96x96.png" alt="" /></div><div><strong>Gallerio</strong><small>Admin operations</small></div></div>
-      <nav aria-label="Admin navigation">
-        {[["monitoring","System Overview"],["manage_accounts","User Accounts"],["hard_drive","Storage & Quotas"],["gavel","Trust & Safety"],["link","Share Link Audits"]].map(([icon,label],i) => <a className={i === 0 ? "active" : ""} href={`#${label.toLowerCase().replaceAll(" ","-")}`} key={label} onClick={() => setMobileNavOpen(false)}><span className="material-symbols-outlined">{icon}</span>{label}</a>)}
+  return <div className={`admin-shell-modern${mobileNavOpen ? " mobile-menu-open" : ""}`}>
+    {mobileNavOpen && <button className="admin-mobile-backdrop" type="button" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
+    <header className="admin-topbar">
+      <button className="admin-mobile-toggle" type="button" aria-label="Toggle admin navigation" onClick={() => setMobileNavOpen(value => !value)}><span className="material-symbols-outlined">menu</span></button>
+      <div className="admin-brand"><img src="/gallerio-logo.png" alt="" /><div><strong>Gallerio</strong><small>Administration</small></div></div>
+      <nav className={mobileNavOpen ? "is-open" : ""} aria-label="Admin navigation">
+        {sections.map(item => <button type="button" className={section === item.id ? "active" : ""} key={item.id} onClick={() => void loadSection(item.id)}><span className="material-symbols-outlined">{item.icon}</span><span>{item.label}</span></button>)}
       </nav>
-    </aside>
-    <div className="workspace">
-      <header className="topbar">
-        <button className="mobile-menu-toggle" type="button" aria-label={mobileNavOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={mobileNavOpen} aria-controls="admin-sidebar" onClick={() => setMobileNavOpen(value => !value)}><span className="material-symbols-outlined">{mobileNavOpen ? "close" : "menu"}</span></button>
-        <div className="mobile-brand"><img src="/favicon-96x96.png" alt="" /><span>Gallerio Admin</span></div><div className="search"><span className="material-symbols-outlined">search</span><input placeholder="Search operations" /></div><div className="top-actions"><button className="privacy-pill"><span className="material-symbols-outlined">shield</span>Privacy boundary</button><button className="theme-toggle" type="button" aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`} title="Toggle theme" onClick={onToggleTheme}><span className="material-symbols-outlined">{theme === "dark" ? "light_mode" : "dark_mode"}</span></button><button className="profile-button" aria-label="Sign out" onClick={logout}>{user.profilePhotoId ? <img crossOrigin="use-credentials" src={profilePhotoUrl(user.id, user.profilePhotoId)} alt="" /> : (user.displayName || "A").slice(0,2).toUpperCase()}</button></div></header>
-      <main className="main-column">
-        <section className="page-heading"><div><h1>Platform operations</h1><p>Monitor storage health and manage accounts without accessing private user media.</p></div><div className="heading-actions"><button className="primary-button" onClick={() => window.print()}><span className="material-symbols-outlined">download</span>Export audit log</button></div></section>
-        {error && <div className="form-error" role="alert">{error}</div>}
-        <section className="metric-grid">{metrics.map(([label,value,icon]) => <article className="metric-card" key={label}><div><span>{label}</span><span className="material-symbols-outlined">{icon}</span></div><strong>{value}</strong></article>)}</section>
-        <section className="admin-grid"><div className="account-table"><div className="section-heading"><div><h2>User accounts & vault quotas</h2><span>Metadata-only view</span></div></div><div className="table-wrap"><table><thead><tr><th>Account</th><th>Storage used</th><th>Status</th><th>Action</th></tr></thead><tbody>{users.map(account => <tr key={account.id} onClick={() => setSelected(account)}><td><strong>{account.displayName}</strong><small>{account.email}</small></td><td><strong>{Math.round(account.storageUsed / 1048576)} MB</strong><div className="progress"><span style={{width:`${Math.min(100, Math.round(account.storageUsed/account.storageQuota*100))}%`}} /></div></td><td><span className="status-badge">{account.accountStatus}</span></td><td><button className="secondary-button" onClick={event => { event.stopPropagation(); updateStatus(account, account.accountStatus === "active" ? "suspended" : "active"); }}>{account.accountStatus === "active" ? "Suspend" : "Reactivate"}</button></td></tr>)}</tbody></table></div></div>
-        <aside className="context-panel"><section><h2>Account metadata inspector</h2>{selected ? <><div className="inspector-avatar">{selected.displayName.slice(0,2).toUpperCase()}</div><strong>{selected.displayName}</strong><p>{selected.email}</p><p>Status: {selected.accountStatus}</p></> : <p>Select an account.</p>}</section></aside></section>
-      </main>
-    </div>
+      <div className="admin-top-actions">
+        <button className="theme-toggle" type="button" aria-label="Toggle theme" onClick={onToggleTheme}><span className="material-symbols-outlined">{theme === "dark" ? "light_mode" : "dark_mode"}</span></button>
+        <button className="admin-profile" type="button" title="Sign out" onClick={logout}>{user.profilePhotoId ? <img crossOrigin="use-credentials" src={profilePhotoUrl(user.id, user.profilePhotoId)} alt="" /> : (user.displayName || "A").slice(0, 2).toUpperCase()}</button>
+      </div>
+    </header>
+
+    <main className="admin-modern-main">
+      <div className="admin-heading">
+        <div><span>ADMIN CONSOLE</span><h1>{sections.find(item => item.id === section)?.label}</h1><p>Operate Gallerio safely without accessing private user media.</p></div>
+        <button className="admin-export" type="button" onClick={() => void exportAudit()}><span className="material-symbols-outlined">download</span>Export audit</button>
+      </div>
+      {error && <div className="admin-alert error" role="alert">{error}</div>}
+
+      {section === "overview" && <>
+        <section className="admin-metrics">{metrics.map(([label, value, icon]) => <article key={label}><span className="material-symbols-outlined">{icon}</span><div><small>{label}</small><strong>{value}</strong></div></article>)}</section>
+        <section className="admin-panels">
+          <AccountTable accounts={filteredUsers.slice(0, 8)} query={query} setQuery={setQuery} onStatus={updateStatus} onSelect={setSelected} />
+          <section className="admin-panel"><h2>Recent activity</h2>{recentActivity.length ? <div className="admin-activity">{recentActivity.map(item => <div key={item.id}><span className="material-symbols-outlined">history</span><p><strong>{item.action.replaceAll(".", " ")}</strong><small>{item.actor} · {new Date(item.createdAt).toLocaleString()}</small></p></div>)}</div> : <p className="admin-empty">No recent activity.</p>}</section>
+        </section>
+      </>}
+
+      {section === "accounts" && <AccountTable accounts={filteredUsers} query={query} setQuery={setQuery} onStatus={updateStatus} onSelect={setSelected} full />}
+      {section === "storage" && <section className="admin-panel quota-grid">{users.map(account => <article key={account.id}><div><strong>{account.displayName}</strong><small>{account.email}</small></div><label>Quota in GB<input type="number" min="0" max="5" step=".1" defaultValue={(account.storageQuota / 1073741824).toFixed(1)} onBlur={event => updateQuota(account, Math.round(Number(event.target.value) * 1073741824))} /></label><div className="admin-progress"><span style={{ width: `${Math.min(100, account.storageUsed / account.storageQuota * 100)}%` }} /></div></article>)}</section>}
+      {section === "trust" && <section className="admin-panel"><h2>Trust & safety status</h2>{security ? <div className="admin-security-grid"><article><strong>{security.activeSessions}</strong><small>Active sessions</small></article><article><strong>{security.suspendedAccounts}</strong><small>Suspended accounts</small></article><article><strong>{security.unverifiedAccounts}</strong><small>Unverified accounts</small></article></div> : <p>Loading security status…</p>}
+        <h2 className="admin-subheading">Account appeals</h2>
+        {appeals.length ? <div className="admin-appeals">{appeals.map(appeal => <article key={appeal.id}><div><strong>{appeal.displayName}</strong><small>{appeal.email}</small><p>{appeal.reason}</p></div><span className={`appeal-status ${appeal.status}`}>{appeal.status}</span>{appeal.status === "pending" && <div className="appeal-actions">
+          <button type="button" onClick={() => void reviewAppeal(appeal.id, "accepted")}>Accept & reactivate</button>
+          <button type="button" onClick={() => void reviewAppeal(appeal.id, "rejected")}>Reject</button>
+        </div>}</article>)}</div> : <p className="admin-empty">No account appeals.</p>}
+      </section>}
+      {section === "audits" && <section className="admin-panel"><h2>Share and resource audits</h2><AuditTable rows={audits} /></section>}
+      {section === "activity" && <section className="admin-panel"><h2>Platform activity</h2><AuditTable rows={activity} /></section>}
+    </main>
   </div>;
+}
+
+function AccountTable({ accounts, query, setQuery, onStatus, onSelect, full = false }) {
+  return <section className={`admin-panel account-panel${full ? " full" : ""}`}>
+    <div className="admin-panel-title"><div><h2>User accounts</h2><small>Metadata-only account controls</small></div><label className="admin-search"><span className="material-symbols-outlined">search</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search accounts" /></label></div>
+    <div className="admin-table"><div className="admin-table-head"><span>Account</span><span>Storage</span><span>Status</span><span>Action</span></div>{accounts.map(account => <div className="admin-table-row" key={account.id} role="button" tabIndex={0} onClick={() => onSelect(account)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") onSelect(account); }}>
+    <span><strong>{account.displayName}</strong><small>{account.email}</small></span><span><strong>{(account.storageUsed / 1048576).toFixed(1)} MB</strong><i><b style={{ width: `${Math.min(100, account.storageUsed / account.storageQuota * 100)}%` }} /></i></span><span><em className={account.accountStatus}>{account.accountStatus}</em></span><span><button type="button" onClick={event => { event.stopPropagation(); onStatus(account, account.accountStatus === "active" ? "suspended" : "active"); }} className="admin-status-action">{account.accountStatus === "active" ? "Suspend" : "Reactivate"}</button></span>
+    </div>)}</div>
+  </section>;
+}
+
+function AuditTable({ rows }) {
+  return <div className="admin-table audit-table"><div className="admin-table-head"><span>Event</span><span>Resource</span><span>Time</span></div>{rows.map(row => <div className="admin-table-row" key={row.id}><span><strong>{row.action?.replaceAll(".", " ")}</strong></span><span>{row.resourceType || "—"}{row.resourceId ? ` · ${row.resourceId}` : ""}</span><span>{row.createdAt ? new Date(row.createdAt).toLocaleString() : "—"}</span></div>)}</div>;
 }
