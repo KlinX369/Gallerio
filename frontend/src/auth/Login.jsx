@@ -22,6 +22,7 @@ function googleFailureMessage() {
     oauth_exchange_failed: "Google could not complete sign-in. The callback URL may not match the Google Cloud configuration; please try again or use email sign-in.",
     oauth_identity_failed: "Google could not verify this account. Please try another Google account.",
     account_unavailable: "This Gallerio account is unavailable. Contact support if you think this is an error.",
+    oauth_callback_replayed: "This Google sign-in callback was already completed. If you are not signed in, please start sign-in again.",
     oauth_provider_rejected: "Google could not approve this sign-in. Please try again.",
     oauth_internal: "Gallerio could not complete Google sign-in. Please try again or use email sign-in."
   };

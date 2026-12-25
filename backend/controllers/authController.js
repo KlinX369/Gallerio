@@ -134,6 +134,17 @@ async function googleCallback(req, res) {
         failureOrigin = getFrontendUrl(payload.returnOrigin);
       }
     } catch {}
+    if (failureCode === "oauth_callback_replayed" && req.cookies?.gallerio_session) {
+      try {
+        const sessionPayload = jwt.verify(req.cookies.gallerio_session, process.env.JWT_SECRET, { issuer: "gallerio", algorithms: ["HS256"] });
+        const { Session } = require("../src/models");
+        const activeSession = await Session.findOne({ tokenId: sessionPayload.jti, revokedAt: null, expiresAt: { $gt: new Date() } });
+        if (activeSession) {
+          res.redirect(`${failureOrigin || getFrontendUrl()}/#google=success`);
+          return;
+        }
+      } catch {}
+    }
     res.redirect(`${failureOrigin || getFrontendUrl()}/#google=failed&reason=${encodeURIComponent(failureCode)}`);
   }
 }

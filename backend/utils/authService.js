@@ -412,11 +412,12 @@ async function finishGoogleSignIn({ code, state }, res) {
   let transaction = null;
   if (mongoose.connection.readyState === 1) {
     try {
-      transaction = await OAuthTransaction.findOneAndDelete({
+      transaction = await OAuthTransaction.findOneAndUpdate({
         stateHash,
         nonceHash,
-        expiresAt: { $gt: new Date() }
-      });
+        expiresAt: { $gt: new Date() },
+        consumedAt: null
+      }, { $set: { consumedAt: new Date() } }, { new: true });
     } catch (error) {
       const failure = httpError(503, "Google sign-in state could not be verified");
       failure.oauthFailureCode = "oauth_state_store_unavailable";
@@ -429,6 +430,14 @@ async function finishGoogleSignIn({ code, state }, res) {
   } else {
     transaction = oauthTransactions.get(stateHash);
     oauthTransactions.delete(stateHash);
+  }
+  if (!transaction) {
+    const replay = await OAuthTransaction.findOne({ stateHash, nonceHash }).select("+consumedAt");
+    if (replay?.consumedAt) {
+      const error = httpError(409, "Google sign-in callback was already completed");
+      error.oauthFailureCode = "oauth_callback_replayed";
+      throw error;
+    }
   }
   if (!transaction || transaction.nonceHash !== nonceHash || new Date(transaction.expiresAt) <= new Date()) {
     const error = httpError(400, "Google sign-in state is invalid or has already been used");

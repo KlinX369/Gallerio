@@ -320,7 +320,8 @@ const oauthTransactionSchema = new mongoose.Schema({
   stateHash: { type: String, required: true, unique: true, select: false },
   nonceHash: { type: String, required: true, select: false },
   returnOrigin: { type: String, required: true },
-  expiresAt: { type: Date, required: true }
+  expiresAt: { type: Date, required: true },
+  consumedAt: { type: Date, default: null }
 }, baseOptions);
 oauthTransactionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
