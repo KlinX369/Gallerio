@@ -76,6 +76,7 @@ const revokeSession = asyncRoute(async (req, res) => {
 });
 
 const me = asyncRoute(async (req, res) => {
+  if (!req.user) return res.json(null);
   res.json(await authService.currentUser(req.user));
 });
 

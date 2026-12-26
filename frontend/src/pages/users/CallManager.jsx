@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { api } from "../../api";
+import { io } from "socket.io-client";
+import { API_BASE, api } from "../../api";
 
 function fingerprintCode(peerConnection) {
   const descriptions = [peerConnection.localDescription?.sdp, peerConnection.remoteDescription?.sdp];
@@ -95,6 +96,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const peerRef = useRef(null);
+  const socketRef = useRef(null);
   const localStreamRef = useRef(null);
   const callRef = useRef(null);
   const incomingRef = useRef(null);
@@ -108,6 +110,56 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
   const callMediaKeyRef = useRef(null);
   const remoteCallPublicKeyRef = useRef(null);
   const encryptionInstalledRef = useRef(false);
+
+  useEffect(() => {
+    const socketUrl = import.meta.env.VITE_SOCKET_URL || (import.meta.env.DEV ? "http://localhost:5000" : API_BASE || window.location.origin);
+    const socket = io(socketUrl, { withCredentials: true, transports: ["websocket", "polling"] });
+    socketRef.current = socket;
+    socket.on("incoming-call", async () => {
+      try {
+        const result = await api("/api/calls/current");
+        if (result.call?.direction === "incoming" && result.call.status === "ringing" && !callRef.current) {
+          incomingRef.current = result.call;
+          setIncomingCall(result.call);
+        }
+      } catch (reason) {
+        setCallError(reason.message);
+      }
+    });
+    socket.on("call-answered", async ({ callId } = {}) => {
+      if (callRef.current?.id !== callId) return;
+      try {
+        const result = await api("/api/calls/current");
+        if (result.call?.id === callId && result.call.answer) {
+          if (peerRef.current) await setRemoteDescription(peerRef.current, result.call.answer);
+          updateCall(result.call);
+        }
+      } catch (reason) {
+        setCallError(reason.message);
+      }
+    });
+    socket.on("peer-ice-candidate", async ({ callId, candidate } = {}) => {
+      if ((callRef.current?.id || incomingRef.current?.id) !== callId || !candidate) return;
+      const peer = peerRef.current;
+      if (!peer || !remoteDescriptionSet.current) {
+        pendingRemoteCandidates.current.push(candidate);
+      } else {
+        try { await peer.addIceCandidate(candidate); } catch { /* Ignore stale ICE candidates. */ }
+      }
+    });
+    socket.on("call-ended", ({ callId } = {}) => {
+      if ((callRef.current?.id || incomingRef.current?.id) !== callId) return;
+      callEndedRef.current = true;
+      updateCall(null);
+      incomingRef.current = null;
+      setIncomingCall(null);
+      stopMedia();
+    });
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [setRemoteDescription, stopMedia, updateCall]);
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -176,6 +228,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
     peer.addEventListener("icecandidate", event => {
       if (!event.candidate) return;
       const currentCallId = callRef.current?.id || incomingRef.current?.id;
+      socketRef.current?.emit("ice-candidate", { callId: currentCallId, candidate: event.candidate.toJSON() });
       if (!currentCallId) {
         pendingLocalCandidates.current.push(event.candidate.toJSON());
         return;
@@ -256,6 +309,12 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
       });
       signalCursor.current = "";
       updateCall(result.call);
+      socketRef.current?.emit("call-user", {
+        targetUserId: contact.userId,
+        callId: result.call.id,
+        offer: peer.localDescription,
+        caller: { userId: user.id, displayName: user.displayName }
+      });
       await flushLocalCandidates(result.call.id);
       await sendApplicationKey(result.call.id);
     } catch (reason) {
@@ -293,6 +352,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
       incomingRef.current = null;
       setIncomingCall(null);
       updateCall(result.call);
+      socketRef.current?.emit("answer-call", { callId: pending.id, answer: peer.localDescription });
       await flushLocalCandidates(pending.id);
       await sendApplicationKey(pending.id);
     } catch (reason) {
@@ -321,6 +381,7 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
     const active = callRef.current;
     if (active) {
       try {
+        socketRef.current?.emit("end-call", { callId: active.id, reason: active.status === "ringing" ? "cancelled" : "hangup" });
         await api(`/api/calls/${active.id}/end`, {
           method: "POST",
           body: JSON.stringify({ reason: active.status === "ringing" ? "cancelled" : "hangup" })

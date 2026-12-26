@@ -1,6 +1,6 @@
 const express = require("express");
 const rateLimit = require("express-rate-limit");
-const { requireAuth } = require("../middlewares/auth");
+const { requireAuth, optionalAuth } = require("../middlewares/auth");
 const controller = require("../controllers/authController");
 
 const router = express.Router();
@@ -23,7 +23,7 @@ router.post("/verify-reset-code", resetCodeLimiter, controller.verifyResetCode);
 router.post("/change-password", requireAuth, authLimiter, controller.changePassword);
 router.get("/sessions", requireAuth, controller.sessions);
 router.delete("/sessions/:id", requireAuth, controller.revokeSession);
-router.get("/me", requireAuth, controller.me);
+router.get("/me", optionalAuth, controller.me);
 router.put("/mfa", requireAuth, authLimiter, controller.updateMfa);
 router.post("/appeal", authLimiter, controller.submitAppeal);
 

@@ -23,4 +23,21 @@ async function requireAuth(req, res, next) {
   }
 }
 
-module.exports = { requireAuth };
+async function optionalAuth(req, res, next) {
+  const token = req.cookies?.gallerio_session;
+  if (!token) return next();
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET, { issuer: "gallerio", algorithms: ["HS256"] });
+    const user = await User.findById(payload.sub);
+    if (!user || user.accountStatus !== "active") return next();
+    const session = await Session.findOne({ tokenId: payload.jti, userId: user._id, revokedAt: null, expiresAt: { $gt: new Date() } });
+    if (!session) return next();
+    req.user = user;
+    req.session = session;
+  } catch {
+    // Optional auth is used for bootstrapping public UI; invalid cookies are simply anonymous.
+  }
+  return next();
+}
+
+module.exports = { requireAuth, optionalAuth };

@@ -8,7 +8,10 @@ async function auditDatabase() {
   const uri = String(process.env.MONGODB_URI || "");
   const match = uri.match(/\/\/[^/?]+\/([^?]+)/);
   const databaseName = decodeURIComponent(match?.[1] || "(default)");
-  const isTestDatabase = /(^|[_-])test($|[_-])/i.test(databaseName);
+  const isTestDatabase = /(^|[_-])(test|tests|testing)([_-]|$)/i.test(databaseName);
+  if (isTestDatabase && process.env.NODE_ENV !== "test") {
+    throw new Error(`Refusing to audit test database "${databaseName}" outside test mode`);
+  }
   const counts = {};
   for (const [name, model] of Object.entries(models)) {
     if (typeof model?.countDocuments === "function") counts[name] = await model.countDocuments({});

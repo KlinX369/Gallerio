@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const { User, Album, MediaAsset, Session, AuditLog, AccountAppeal } = require("../src/models");
 const { asyncRoute, httpError } = require("../utils/http");
+const { sendEmail } = require("../utils/sendEmail");
 
 function adminEmail() {
   return String(process.env.ADMIN_EMAIL || "").trim().toLowerCase();
@@ -15,6 +16,8 @@ function publicUser(user) {
     emailVerified: Boolean(user.emailVerifiedAt),
     storageUsed: user.storageUsed,
     storageQuota: user.storageQuota,
+    suspendedAt: user.suspendedAt || null,
+    deletionScheduledAt: user.deletionScheduledAt || null,
     createdAt: user.createdAt,
     isAdmin: user.email === adminEmail()
   };
@@ -72,7 +75,7 @@ const listUsers = asyncRoute(async (req, res) => {
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .select("displayName email accountStatus emailVerifiedAt storageUsed storageQuota createdAt"),
+      .select("displayName email accountStatus suspendedAt deletionScheduledAt emailVerifiedAt storageUsed storageQuota createdAt"),
     User.countDocuments(filter)
   ]);
 
@@ -83,7 +86,7 @@ const updateUserStatus = asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, "User not found");
   if (!["active", "suspended"].includes(req.body.status)) throw httpError(400, "Account status must be active or suspended");
 
-  const user = await User.findById(req.params.id).select("displayName email accountStatus emailVerifiedAt storageUsed storageQuota createdAt");
+  const user = await User.findById(req.params.id).select("displayName email accountStatus suspendedAt deletionScheduledAt emailVerifiedAt storageUsed storageQuota createdAt");
   if (!user) throw httpError(404, "User not found");
   if (user.email === adminEmail() && req.body.status === "suspended") {
     throw httpError(400, "The configured administrator account cannot be suspended here");
@@ -92,12 +95,28 @@ const updateUserStatus = asyncRoute(async (req, res) => {
   const nextStatus = req.body.status;
   if (user.accountStatus !== nextStatus) {
     user.accountStatus = nextStatus;
+    if (nextStatus === "suspended") {
+      user.suspendedAt = new Date();
+      user.deletionScheduledAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    } else {
+      user.suspendedAt = null;
+      user.deletionScheduledAt = null;
+    }
     await user.save();
     if (nextStatus === "suspended") {
       await Session.updateMany(
         { userId: user._id, revokedAt: null },
         { $set: { revokedAt: new Date() } }
       );
+      try {
+        await sendEmail({
+          to: user.email,
+          subject: "Gallerio account suspended",
+          text: `Your Gallerio account was suspended. You have 30 days to submit an appeal from the sign-in page before the account and associated data are permanently deleted. The scheduled deletion date is ${user.deletionScheduledAt.toLocaleDateString()}.`
+        });
+      } catch (error) {
+        console.error("Could not send account suspension email", error.message);
+      }
     }
     await AuditLog.create({
       actorId: req.user._id,
@@ -177,7 +196,7 @@ const reviewAppeal = asyncRoute(async (req, res) => {
   appeal.reviewedAt = new Date();
   await appeal.save();
   if (req.body.status === "accepted") {
-    await User.updateOne({ _id: appeal.userId }, { $set: { accountStatus: "active" } });
+    await User.updateOne({ _id: appeal.userId }, { $set: { accountStatus: "active", suspendedAt: null, deletionScheduledAt: null } });
   }
   await AuditLog.create({ actorId: req.user._id, action: `admin.appeal.${req.body.status}`, resourceType: "AccountAppeal", resourceId: appeal._id });
   res.json({ appeal: { id: String(appeal._id), status: appeal.status } });

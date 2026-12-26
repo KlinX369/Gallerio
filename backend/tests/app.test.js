@@ -22,6 +22,12 @@ test("protected media route requires authentication", async () => {
   assert.equal(response.status, 401);
 });
 
+test("current-user bootstrap is anonymous instead of an authentication error", async () => {
+  const response = await request(app).get("/api/auth/me");
+  assert.equal(response.status, 200);
+  assert.equal(response.body, null);
+});
+
 test("Google sign-in status is reported securely", async () => {
   const response = await request(app).get("/api/auth/google/status");
   assert.equal(response.status, 200);

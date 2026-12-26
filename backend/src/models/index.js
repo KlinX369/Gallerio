@@ -9,6 +9,8 @@ const userSchema = new mongoose.Schema({
   passwordHash: { type: String, select: false },
   profilePhotoId: { type: mongoose.Schema.Types.ObjectId, ref: "MediaAsset", default: null },
   accountStatus: { type: String, enum: ["active", "suspended"], default: "active", index: true },
+  suspendedAt: { type: Date, default: null },
+  deletionScheduledAt: { type: Date, default: null },
   storageQuota: { type: Number, default: 5 * 1024 * 1024 * 1024 },
   storageUsed: { type: Number, default: 0 },
   emailVerifiedAt: { type: Date, default: null },
@@ -26,6 +28,12 @@ const userSchema = new mongoose.Schema({
   passwordResetExpiresAt: { type: Date, select: false, default: null },
   passwordResetCodeHash: { type: String, select: false, default: null },
   googleId: { type: String, unique: true, sparse: true, select: false },
+  googleProfile: {
+    email: { type: String, trim: true, lowercase: true, default: null },
+    name: { type: String, trim: true, maxlength: 80, default: null },
+    picture: { type: String, trim: true, default: null },
+    lastSyncedAt: { type: Date, default: null }
+  },
   mfaEnabled: { type: Boolean, default: false },
   mfaEmailVerifiedAt: { type: Date, default: null }
 }, baseOptions);

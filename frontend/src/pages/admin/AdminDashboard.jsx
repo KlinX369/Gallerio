@@ -23,6 +23,7 @@ export default function AdminDashboard({ user, onLogout, theme, onToggleTheme })
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [appealResponses, setAppealResponses] = useState({});
 
   async function load() {
     try {
@@ -97,7 +98,7 @@ export default function AdminDashboard({ user, onLogout, theme, onToggleTheme })
 
   async function reviewAppeal(id, status) {
     try {
-      await api(`/api/admin/appeals/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+      await api(`/api/admin/appeals/${id}`, { method: "PATCH", body: JSON.stringify({ status, adminResponse: appealResponses[id] || "" }) });
       setAppeals(current => current.map(appeal => appeal.id === id ? { ...appeal, status } : appeal));
       await load();
       setError("");
@@ -135,8 +136,8 @@ export default function AdminDashboard({ user, onLogout, theme, onToggleTheme })
 
   return <div className={`admin-shell-modern${mobileNavOpen ? " mobile-menu-open" : ""}`}>
     {mobileNavOpen && <button className="admin-mobile-backdrop" type="button" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
+    <button className="admin-mobile-toggle" type="button" aria-label={mobileNavOpen ? "Close admin navigation" : "Open admin navigation"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(value => !value)}><span className="material-symbols-outlined">{mobileNavOpen ? "close" : "menu"}</span></button>
     <header className="admin-topbar">
-      <button className="admin-mobile-toggle" type="button" aria-label="Toggle admin navigation" onClick={() => setMobileNavOpen(value => !value)}><span className="material-symbols-outlined">menu</span></button>
       <div className="admin-brand"><img src="/gallerio-logo.png" alt="" /><div><strong>Gallerio</strong><small>Administration</small></div></div>
       <nav className={mobileNavOpen ? "is-open" : ""} aria-label="Admin navigation">
         {sections.map(item => <button type="button" className={section === item.id ? "active" : ""} key={item.id} onClick={() => void loadSection(item.id)}><span className="material-symbols-outlined">{item.icon}</span><span>{item.label}</span></button>)}
@@ -167,6 +168,7 @@ export default function AdminDashboard({ user, onLogout, theme, onToggleTheme })
       {section === "trust" && <section className="admin-panel"><h2>Trust & safety status</h2>{security ? <div className="admin-security-grid"><article><strong>{security.activeSessions}</strong><small>Active sessions</small></article><article><strong>{security.suspendedAccounts}</strong><small>Suspended accounts</small></article><article><strong>{security.unverifiedAccounts}</strong><small>Unverified accounts</small></article></div> : <p>Loading security status…</p>}
         <h2 className="admin-subheading">Account appeals</h2>
         {appeals.length ? <div className="admin-appeals">{appeals.map(appeal => <article key={appeal.id}><div><strong>{appeal.displayName}</strong><small>{appeal.email}</small><p>{appeal.reason}</p></div><span className={`appeal-status ${appeal.status}`}>{appeal.status}</span>{appeal.status === "pending" && <div className="appeal-actions">
+          <textarea aria-label={`Response to ${appeal.displayName}`} value={appealResponses[appeal.id] || ""} onChange={event => setAppealResponses(current => ({ ...current, [appeal.id]: event.target.value }))} placeholder="Response to account holder" />
           <button type="button" onClick={() => void reviewAppeal(appeal.id, "accepted")}>Accept & reactivate</button>
           <button type="button" onClick={() => void reviewAppeal(appeal.id, "rejected")}>Reject</button>
         </div>}</article>)}</div> : <p className="admin-empty">No account appeals.</p>}

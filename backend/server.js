@@ -9,7 +9,10 @@ const { purgeExpiredStories } = require("./src/services/storyCleanup");
 const { generatePhotoWraps } = require("./src/services/photoWraps");
 const { sendConfiguredReminders } = require("./src/services/emailReminders");
 const { initializePushNotifications } = require("./src/services/pushNotifications");
+const { purgeSuspendedAccounts } = require("./src/services/suspendedAccountPurge");
 const { User } = require("./src/models");
+const http = require("node:http");
+const { attachCallSignaling } = require("./src/realtime/callSignaling");
 
 const port = Number(process.env.PORT || 5000);
 
@@ -24,9 +27,9 @@ async function start() {
   if (configuredAdmin) {
     await User.updateOne({ email: configuredAdmin }, { $set: { role: "admin" } });
   }
-  await Promise.all([purgeExpiredMedia(), purgeExpiredStories()]);
+  await Promise.all([purgeExpiredMedia(), purgeExpiredStories(), purgeSuspendedAccounts()]);
   const purgeTimer = setInterval(() => {
-    Promise.all([purgeExpiredMedia(), purgeExpiredStories()])
+    Promise.all([purgeExpiredMedia(), purgeExpiredStories(), purgeSuspendedAccounts()])
       .catch(error => console.error("Scheduled media and story purge failed", error.name || "Error"));
   }, 60 * 60 * 1000);
   purgeTimer.unref();
@@ -49,7 +52,9 @@ async function start() {
   void runDailyJobs();
   const dailyTimer = setInterval(() => void runDailyJobs(), 24 * 60 * 60 * 1000);
   dailyTimer.unref();
-  app.listen(port, () => console.log(`Gallerio API listening on port ${port}`));
+  const httpServer = http.createServer(app);
+  attachCallSignaling(httpServer);
+  httpServer.listen(port, () => console.log(`Gallerio API listening on port ${port}`));
 }
 
 start().catch((error) => {

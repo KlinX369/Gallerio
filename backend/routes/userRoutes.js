@@ -53,6 +53,19 @@ router.patch("/me", asyncRoute(async (req, res) => {
     }
   }
   await req.user.save();
+  if (mongoose.connection.readyState === 1) {
+    await AuditLog.create({
+      actorId: req.user._id,
+      action: "account.profile.update",
+      resourceType: "User",
+      resourceId: req.user._id,
+      metadata: {
+        displayNameUpdated: req.body.displayName !== undefined,
+        profilePhotoUpdated: Object.prototype.hasOwnProperty.call(req.body, "profilePhotoId"),
+        emailPreferencesUpdated: req.body.emailPreferences !== undefined
+      }
+    }).catch(error => console.error("Could not record profile update audit event", error.message));
+  }
   res.json({
     id: String(req.user._id),
     displayName: req.user.displayName,

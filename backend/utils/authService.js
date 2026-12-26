@@ -3,7 +3,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 const { OAuth2Client } = require("google-auth-library");
-const { User, Session, OAuthTransaction, LoginChallenge, TrustedDevice } = require("../src/models");
+const { User, Session, OAuthTransaction, LoginChallenge, TrustedDevice, AuditLog } = require("../src/models");
 const { httpError } = require("./http");
 const { sendEmail } = require("./sendEmail");
 const { getFrontendUrl, getFrontendOrigins } = require("./urls");
@@ -55,6 +55,15 @@ async function registerAccount({ displayName, email, password, invitationToken, 
     mfaEnabled: mfaEnabled === true,
     onboardingTourPending: true
   });
+  if (mongoose.connection.readyState === 1) {
+    await AuditLog.create({
+      actorId: user._id,
+      action: "account.register",
+      resourceType: "User",
+      resourceId: user._id,
+      metadata: { email: normalizedEmail }
+    }).catch(error => console.error("Could not record account registration audit event", error.message));
+  }
   try {
     await issueEmailVerification(
       user,
@@ -193,6 +202,15 @@ async function changePassword({ userId, currentPassword, newPassword }) {
   user.passwordHash = await bcrypt.hash(newPassword, 12);
   await user.save();
   await Session.updateMany({ userId, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  if (mongoose.connection.readyState === 1) {
+    await AuditLog.create({
+      actorId: user._id,
+      action: "account.password.change",
+      resourceType: "User",
+      resourceId: user._id,
+      metadata: {}
+    }).catch(error => console.error("Could not record password change audit event", error.message));
+  }
   return { changed: true };
 }
 
@@ -307,6 +325,15 @@ async function resetPassword({ token, code, email, newPassword }) {
   user.passwordResetExpiresAt = null;
   await user.save();
   await Session.updateMany({ userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  if (mongoose.connection.readyState === 1) {
+    await AuditLog.create({
+      actorId: user._id,
+      action: "account.password.reset",
+      resourceType: "User",
+      resourceId: user._id,
+      metadata: {}
+    }).catch(error => console.error("Could not record password reset audit event", error.message));
+  }
   return { reset: true };
 }
 
@@ -442,7 +469,8 @@ async function finishGoogleSignIn({ code, state }, res) {
         nonceHash,
         expiresAt: { $gt: new Date() },
         consumedAt: null
-      }, { $set: { consumedAt: new Date() } }, { new: true });
+      }, { $set: { consumedAt: new Date() } }, { new: true })
+        .select("+stateHash +nonceHash +returnOrigin +expiresAt +consumedAt");
     } catch (error) {
       const failure = httpError(503, "Google sign-in state could not be verified");
       failure.oauthFailureCode = "oauth_state_store_unavailable";
@@ -469,12 +497,20 @@ async function finishGoogleSignIn({ code, state }, res) {
     error.oauthFailureCode = "oauth_state_invalid";
     throw error;
   }
+  async function releaseTransaction() {
+    if (mongoose.connection.readyState !== 1) {
+      oauthTransactions.delete(stateHash);
+      return;
+    }
+    await OAuthTransaction.updateOne({ _id: transaction._id, consumedAt: { $ne: null } }, { $set: { consumedAt: null } });
+  }
 
   const client = googleClient();
   let tokens;
   try {
     tokens = await client.getToken(code);
   } catch (providerError) {
+    await releaseTransaction().catch(() => {});
     const error = httpError(502, "Google could not complete the authorization code exchange");
     error.oauthFailureCode = "oauth_exchange_failed";
     error.oauthProviderCode = safeGoogleProviderCode(providerError);
@@ -488,6 +524,7 @@ async function finishGoogleSignIn({ code, state }, res) {
       audience: process.env.GOOGLE_CLIENT_ID
     });
   } catch (providerError) {
+    await releaseTransaction().catch(() => {});
     const error = httpError(502, "Google identity verification failed");
     error.oauthFailureCode = "oauth_identity_failed";
     error.oauthProviderCode = safeGoogleProviderCode(providerError);
@@ -495,37 +532,64 @@ async function finishGoogleSignIn({ code, state }, res) {
   }
   const googleUser = ticket.getPayload();
   if (!googleUser?.nonce || crypto.createHash("sha256").update(googleUser.nonce).digest("hex") !== nonceHash) {
+    await releaseTransaction().catch(() => {});
     const error = httpError(401, "Google sign-in nonce could not be verified");
     error.oauthFailureCode = "oauth_identity_failed";
     throw error;
   }
   if (!googleUser?.sub || !googleUser.email || googleUser.email_verified !== true) {
+    await releaseTransaction().catch(() => {});
     const error = httpError(401, "Google account could not be verified");
     error.oauthFailureCode = "oauth_identity_failed";
     throw error;
   }
 
   const normalizedEmail = googleUser.email.trim().toLowerCase();
-  let user = await User.findOne({ $or: [{ googleId: googleUser.sub }, { email: normalizedEmail }] }).select("+googleId");
-  if (!user) {
-    user = await User.create({
-      displayName: String(googleUser.name || normalizedEmail.split("@")[0]).trim().slice(0, 80),
-      email: normalizedEmail,
-      googleId: googleUser.sub,
-      emailVerifiedAt: new Date(),
-      onboardingTourPending: true
-    });
-  } else {
-    if (user.accountStatus !== "active") {
-      const error = httpError(403, "Your account is suspended.");
-      error.code = "account_suspended";
-      error.oauthFailureCode = "account_unavailable";
-      throw error;
+  let user;
+  try {
+    user = await User.findOne({ googleId: googleUser.sub }).select("+googleId");
+    if (!user) user = await User.findOne({ email: normalizedEmail }).select("+googleId");
+    if (!user) {
+      user = await User.create({
+        displayName: String(googleUser.name || normalizedEmail.split("@")[0]).trim().slice(0, 80),
+        email: normalizedEmail,
+        googleId: googleUser.sub,
+        emailVerifiedAt: new Date(),
+        onboardingTourPending: true
+      });
+    } else {
+      if (user.accountStatus !== "active") {
+        const error = httpError(403, "Your account is suspended.");
+        error.code = "account_suspended";
+        error.oauthFailureCode = "account_unavailable";
+        throw error;
+      }
+      if (user.googleId && user.googleId !== googleUser.sub) {
+        const error = httpError(409, "This Google account is already linked to a different Gallerio account.");
+        error.oauthFailureCode = "oauth_identity_failed";
+        throw error;
+      }
+      user.googleId = googleUser.sub;
+      if (!user.emailVerifiedAt) user.emailVerifiedAt = new Date();
     }
-    if (!user.googleId) user.googleId = googleUser.sub;
-    if (!user.emailVerifiedAt) user.emailVerifiedAt = new Date();
+    user.googleProfile = {
+      email: normalizedEmail,
+      name: String(googleUser.name || "").trim().slice(0, 80) || null,
+      picture: typeof googleUser.picture === "string" ? googleUser.picture.slice(0, 2048) : null,
+      lastSyncedAt: new Date()
+    };
     await user.save();
+  } catch (error) {
+    await releaseTransaction().catch(() => {});
+    throw error;
   }
+  await AuditLog.create({
+    actorId: user._id,
+    action: "account.google.signin",
+    resourceType: "User",
+    resourceId: user._id,
+    metadata: { linked: Boolean(user.googleId), emailVerified: true }
+  }).catch(error => console.error("Could not record Google sign-in audit event", error.message));
   const returnOrigin = getFrontendOrigins().includes(payload.returnOrigin) ? payload.returnOrigin : getFrontendUrl();
   if (user.mfaEnabled) {
     const challenge = await issueLoginChallenge(user);

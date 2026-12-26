@@ -12,6 +12,16 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:5000',
           changeOrigin: false,
+          configure(proxy) {
+            proxy.on('error', (error, _request, response) => {
+              if (!response?.headersSent) {
+                response?.writeHead?.(503, { 'Content-Type': 'application/json' });
+              }
+              response?.end?.(JSON.stringify({
+                error: 'Gallerio backend is unavailable. Start it with "npm run dev" from the repository root.'
+              }));
+            });
+          },
         },
       },
     },
