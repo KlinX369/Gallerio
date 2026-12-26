@@ -26,7 +26,27 @@ async function connectDatabase() {
   if (looksLikeTestDatabase && process.env.NODE_ENV !== "test") {
     throw new Error(`Refusing to use test database "${databaseName}" outside test mode`);
   }
-  await mongoose.connect(uri);
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      await mongoose.connect(uri, {
+        serverSelectionTimeoutMS: 30_000,
+        connectTimeoutMS: 30_000,
+        socketTimeoutMS: 60_000,
+        maxPoolSize: 10,
+        retryWrites: true
+      });
+      lastError = null;
+      break;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 2_000));
+    }
+  }
+  if (lastError) {
+    const reason = lastError?.reason?.message || lastError?.cause?.message || lastError.message;
+    throw new Error(`Database connection failed after 3 attempts: ${reason || lastError.name || "unknown MongoDB error"}`);
+  }
   await ensureOAuthTransactionTtlIndex();
 }
 

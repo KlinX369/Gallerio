@@ -34,6 +34,12 @@ test("Google sign-in status is reported securely", async () => {
   assert.equal(typeof response.body.enabled, "boolean");
 });
 
+test("optional current-user bootstrap does not mask a valid session", async () => {
+  const response = await request(app).get("/api/auth/me").set("Origin", "http://localhost:5173");
+  assert.equal(response.status, 200);
+  assert.equal(response.body, null);
+});
+
 test("reset-password rejects short passwords before database lookup", async () => {
   await assert.rejects(
     () => authService.resetPassword({ code: "123456", email: "person@example.com", newPassword: "short" }),

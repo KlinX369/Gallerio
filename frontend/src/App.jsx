@@ -57,13 +57,21 @@ export default function App() {
   async function loadUser() {
     try {
       const currentUser = await api("/api/auth/me");
-      setUser(currentUser);
-      return true;
+      setUser(currentUser || null);
+      return Boolean(currentUser);
     } catch {
       setUser(null);
       return false;
     }
   }
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    if (!["success", "failed"].includes(params.get("google"))) return;
+    if (params.get("google") === "failed") {
+      setAuthMode("login");
+    }
+  }, []);
 
   function navigateAuth(mode) {
     setAuthMode(mode);
@@ -116,14 +124,15 @@ export default function App() {
     if (params.get("google") !== "success") return;
     let active = true;
     const completeGoogleSignIn = async () => {
-      for (let attempt = 0; attempt < 4 && active; attempt += 1) {
-        try {
-          if (await loadUser()) return;
-          await new Promise(resolve => window.setTimeout(resolve, 100));
-        } catch {
-          await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)));
+      for (let attempt = 0; attempt < 12 && active; attempt += 1) {
+        if (await loadUser()) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          return;
         }
+        await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)));
       }
+      setAuthMode("login");
+      setAuthError("Google sign-in completed, but the session could not be confirmed. Please sign in again.");
     };
     void completeGoogleSignIn();
     return () => { active = false; };

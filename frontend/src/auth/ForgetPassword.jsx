@@ -67,8 +67,13 @@ export default function ForgetPassword({ onLogin, onLoggedIn }) {
       if (resetToken) {
         await onLogin();
       } else {
-        await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: email.trim(), password }) });
-        await onLoggedIn();
+        const login = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: email.trim(), password }) });
+        if (login?.mfaRequired) {
+          setError("Password reset succeeded. Complete email sign-in verification to continue.");
+          await onLogin();
+          return;
+        }
+        if (!await onLoggedIn()) setError("Password reset succeeded, but the session could not be confirmed.");
       }
     } catch (reason) {
       setError(reason.message);

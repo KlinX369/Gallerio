@@ -75,7 +75,7 @@ export default function Login({
         setNotice("A sign-in code was sent to your email.");
         return;
       }
-      await onLoggedIn();
+      if (!await onLoggedIn()) setError("Sign-in completed, but the session could not be confirmed. Refresh and try again.");
     } catch (reason) {
       setError(reason.message);
       if (/suspended/i.test(reason.message)) setAppealOpen(true);
@@ -104,7 +104,7 @@ export default function Login({
     setError("");
     try {
       await api("/api/auth/login/mfa", { method: "POST", body: JSON.stringify({ challengeId, code: mfaCode, trustDevice }) });
-      await onLoggedIn();
+      if (!await onLoggedIn()) setError("Sign-in completed, but the session could not be confirmed. Refresh and try again.");
     } catch (reason) {
       setError(reason.message);
     } finally {

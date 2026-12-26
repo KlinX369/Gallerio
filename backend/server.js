@@ -54,10 +54,19 @@ async function start() {
   dailyTimer.unref();
   const httpServer = http.createServer(app);
   attachCallSignaling(httpServer);
+  httpServer.on("error", error => {
+    if (error.code === "EADDRINUSE") {
+      console.error(`Port ${port} is already in use. Stop the existing Gallerio server or set PORT to another port.`);
+      process.exit(1);
+      return;
+    }
+    console.error("Gallerio HTTP server failed to listen", error.code || error.name || "Error");
+    process.exit(1);
+  });
   httpServer.listen(port, () => console.log(`Gallerio API listening on port ${port}`));
 }
 
 start().catch((error) => {
-  console.error("Failed to start server", error.name || "Error");
+  console.error("Failed to start server:", error.message || error.name || "Error");
   process.exit(1);
 });

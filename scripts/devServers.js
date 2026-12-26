@@ -20,18 +20,21 @@ function stop(exitCode = 0) {
 }
 
 backend.on("exit", code => {
-  if (!stopping) stop(code || 1);
+  if (!stopping) {
+    console.error(`Backend exited unexpectedly (exit code ${code ?? "unknown"}).`);
+    stop(code || 1);
+  }
 });
 
 async function waitForBackend() {
-  for (let attempt = 0; attempt < 120; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     try {
       const response = await fetch("http://127.0.0.1:5000/api/health");
       if (response.ok) return;
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 500));
   }
-  throw new Error("Backend did not become ready within 60 seconds");
+  throw new Error("Backend did not become ready within 150 seconds");
 }
 
 waitForBackend().then(() => {

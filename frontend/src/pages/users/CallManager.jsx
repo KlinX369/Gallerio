@@ -111,56 +111,6 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
   const remoteCallPublicKeyRef = useRef(null);
   const encryptionInstalledRef = useRef(false);
 
-  useEffect(() => {
-    const socketUrl = import.meta.env.VITE_SOCKET_URL || (import.meta.env.DEV ? "http://localhost:5000" : API_BASE || window.location.origin);
-    const socket = io(socketUrl, { withCredentials: true, transports: ["websocket", "polling"] });
-    socketRef.current = socket;
-    socket.on("incoming-call", async () => {
-      try {
-        const result = await api("/api/calls/current");
-        if (result.call?.direction === "incoming" && result.call.status === "ringing" && !callRef.current) {
-          incomingRef.current = result.call;
-          setIncomingCall(result.call);
-        }
-      } catch (reason) {
-        setCallError(reason.message);
-      }
-    });
-    socket.on("call-answered", async ({ callId } = {}) => {
-      if (callRef.current?.id !== callId) return;
-      try {
-        const result = await api("/api/calls/current");
-        if (result.call?.id === callId && result.call.answer) {
-          if (peerRef.current) await setRemoteDescription(peerRef.current, result.call.answer);
-          updateCall(result.call);
-        }
-      } catch (reason) {
-        setCallError(reason.message);
-      }
-    });
-    socket.on("peer-ice-candidate", async ({ callId, candidate } = {}) => {
-      if ((callRef.current?.id || incomingRef.current?.id) !== callId || !candidate) return;
-      const peer = peerRef.current;
-      if (!peer || !remoteDescriptionSet.current) {
-        pendingRemoteCandidates.current.push(candidate);
-      } else {
-        try { await peer.addIceCandidate(candidate); } catch { /* Ignore stale ICE candidates. */ }
-      }
-    });
-    socket.on("call-ended", ({ callId } = {}) => {
-      if ((callRef.current?.id || incomingRef.current?.id) !== callId) return;
-      callEndedRef.current = true;
-      updateCall(null);
-      incomingRef.current = null;
-      setIncomingCall(null);
-      stopMedia();
-    });
-    return () => {
-      socket.disconnect();
-      socketRef.current = null;
-    };
-  }, [setRemoteDescription, stopMedia, updateCall]);
-
   const refreshHistory = useCallback(async () => {
     try {
       const result = await api("/api/calls/history");
@@ -250,6 +200,56 @@ const CallManager = forwardRef(function CallManager({ user, onHistory }, ref) {
     }
     setCallCode(await fingerprintCode(peer));
   }, []);
+
+  useEffect(() => {
+    const socketUrl = import.meta.env.VITE_SOCKET_URL || (import.meta.env.DEV ? "http://localhost:5000" : API_BASE || window.location.origin);
+    const socket = io(socketUrl, { withCredentials: true, transports: ["websocket", "polling"] });
+    socketRef.current = socket;
+    socket.on("incoming-call", async () => {
+      try {
+        const result = await api("/api/calls/current");
+        if (result.call?.direction === "incoming" && result.call.status === "ringing" && !callRef.current) {
+          incomingRef.current = result.call;
+          setIncomingCall(result.call);
+        }
+      } catch (reason) {
+        setCallError(reason.message);
+      }
+    });
+    socket.on("call-answered", async ({ callId } = {}) => {
+      if (callRef.current?.id !== callId) return;
+      try {
+        const result = await api("/api/calls/current");
+        if (result.call?.id === callId && result.call.answer) {
+          if (peerRef.current) await setRemoteDescription(peerRef.current, result.call.answer);
+          updateCall(result.call);
+        }
+      } catch (reason) {
+        setCallError(reason.message);
+      }
+    });
+    socket.on("peer-ice-candidate", async ({ callId, candidate } = {}) => {
+      if ((callRef.current?.id || incomingRef.current?.id) !== callId || !candidate) return;
+      const peer = peerRef.current;
+      if (!peer || !remoteDescriptionSet.current) {
+        pendingRemoteCandidates.current.push(candidate);
+      } else {
+        try { await peer.addIceCandidate(candidate); } catch { /* Ignore stale ICE candidates. */ }
+      }
+    });
+    socket.on("call-ended", ({ callId } = {}) => {
+      if ((callRef.current?.id || incomingRef.current?.id) !== callId) return;
+      callEndedRef.current = true;
+      updateCall(null);
+      incomingRef.current = null;
+      setIncomingCall(null);
+      stopMedia();
+    });
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [setRemoteDescription, stopMedia, updateCall]);
 
   useEffect(() => {
     void refreshHistory();
