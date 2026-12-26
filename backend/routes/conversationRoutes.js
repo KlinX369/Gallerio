@@ -19,6 +19,7 @@ const {
 const { authorizeAlbumAction, authorizeMediaAccess } = require("../src/services/mediaAuthorization");
 const { asyncRoute, httpError } = require("../utils/http");
 const { ensureStorageDirectories, resolveStorageKey } = require("../src/config/storage");
+const { redirectAuthorizedAsset } = require("../src/services/cloudinaryMediaStorage");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -244,8 +245,9 @@ router.get("/:conversationId/messages/:messageId/image", asyncRoute(async (req, 
   if (!message) throw httpError(404, "Conversation image not found");
   const thumbnail = req.query.variant === "thumbnail";
   const asset = await MediaAsset.findOne({ _id: message.contextAssetId, deletedAt: null })
-    .select(thumbnail ? "+thumbnailKey" : "+storageKey");
+    .select(thumbnail ? "+thumbnailKey +cloudinaryPublicId storageProvider" : "+storageKey +cloudinaryPublicId storageProvider");
   if (!asset) throw httpError(404, "Conversation image not found");
+  if (redirectAuthorizedAsset(res, asset, thumbnail ? "thumbnail" : "content")) return;
   const file = resolveStorageKey(thumbnail ? asset.thumbnailKey : asset.storageKey);
   res.set({
     "Content-Type": "image/webp",

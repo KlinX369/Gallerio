@@ -1,5 +1,6 @@
 const models = require("../models");
 const { removeStoredFile } = require("../config/storage");
+const cloudinary = require("../../config/cloudinary");
 
 async function purgeSuspendedAccounts() {
   const {
@@ -18,10 +19,14 @@ async function purgeSuspendedAccounts() {
   let purged = 0;
   for (const user of users) {
     const id = user._id;
-    const media = await MediaAsset.find({ ownerId: id }).select("+storageKey +thumbnailKey +processedKey");
+    const media = await MediaAsset.find({ ownerId: id }).select("+storageKey +thumbnailKey +processedKey +cloudinaryPublicId storageProvider");
     for (const asset of media) {
-      for (const key of new Set([asset.storageKey, asset.thumbnailKey, asset.processedKey].filter(Boolean))) {
-        await removeStoredFile(key).catch(() => {});
+      if (asset.storageProvider === "cloudinary" && asset.cloudinaryPublicId) {
+        await cloudinary.uploader.destroy(asset.cloudinaryPublicId, { resource_type: "image", type: "authenticated", invalidate: true }).catch(() => {});
+      } else {
+        for (const key of new Set([asset.storageKey, asset.thumbnailKey, asset.processedKey].filter(Boolean))) {
+          await removeStoredFile(key).catch(() => {});
+        }
       }
     }
 

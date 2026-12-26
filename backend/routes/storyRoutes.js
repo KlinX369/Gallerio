@@ -5,6 +5,7 @@ const { requireAuth } = require("../middlewares/auth");
 const { AuditLog, Connection, MediaAsset, Story } = require("../src/models");
 const { resolveStorageKey } = require("../src/config/storage");
 const { asyncRoute, httpError } = require("../utils/http");
+const { redirectAuthorizedAsset } = require("../src/services/cloudinaryMediaStorage");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -58,7 +59,7 @@ async function findVisibleStory(storyId, userId) {
     _id: story.mediaId,
     ownerId,
     deletedAt: null
-  }).select("+storageKey +thumbnailKey originalName");
+  }).select("+storageKey +thumbnailKey +cloudinaryPublicId storageProvider originalName");
   if (!media) throw httpError(404, "Story not found");
   return { story, media, isOwner };
 }
@@ -143,6 +144,7 @@ router.post("/", storyCreationLimiter, asyncRoute(async (req, res) => {
 router.get("/:id/image", asyncRoute(async (req, res) => {
   const { story, media } = await findVisibleStory(req.params.id, req.user._id);
   const thumbnail = req.query.variant === "thumbnail";
+  if (redirectAuthorizedAsset(res, media, thumbnail ? "thumbnail" : "content")) return;
   const file = resolveStorageKey(thumbnail ? media.thumbnailKey : media.storageKey);
   res.set({
     "Content-Type": "image/webp",

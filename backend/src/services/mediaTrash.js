@@ -1,17 +1,22 @@
 const { MediaAsset, AlbumItem, MediaLike, PhotoWrap, User, AuditLog } = require("../models");
 const { removeStoredFile } = require("../config/storage");
 const { deleteAlbumComments } = require("./albumVoiceComments");
+const cloudinary = require("../../config/cloudinary");
 
 async function purgeExpiredMedia() {
   const expired = await MediaAsset.find({
     deletedAt: { $ne: null },
     purgeAt: { $lte: new Date() }
-  }).select("+storageKey +thumbnailKey +processedKey");
+  }).select("+storageKey +thumbnailKey +processedKey +cloudinaryPublicId storageProvider");
   let purged = 0;
 
   for (const asset of expired) {
-    const keys = new Set([asset.storageKey, asset.thumbnailKey, asset.processedKey].filter(Boolean));
-    for (const key of keys) await removeStoredFile(key);
+    if (asset.storageProvider === "cloudinary" && asset.cloudinaryPublicId) {
+      await cloudinary.uploader.destroy(asset.cloudinaryPublicId, { resource_type: "image", type: "authenticated", invalidate: true }).catch(() => {});
+    } else {
+      const keys = new Set([asset.storageKey, asset.thumbnailKey, asset.processedKey].filter(Boolean));
+      for (const key of keys) await removeStoredFile(key);
+    }
     await AlbumItem.deleteMany({ assetId: asset._id });
     await deleteAlbumComments({ assetId: asset._id });
     await MediaLike.deleteMany({ assetId: asset._id });

@@ -4,6 +4,7 @@ const { requireAuth } = require("../middlewares/auth");
 const { User, AuditLog, MediaAsset, Connection } = require("../src/models");
 const { resolveStorageKey } = require("../src/config/storage");
 const { asyncRoute, httpError } = require("../utils/http");
+const { redirectAuthorizedAsset } = require("../src/services/cloudinaryMediaStorage");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -104,8 +105,9 @@ router.get("/:id/profile-photo", asyncRoute(async (req, res) => {
     _id: profileUser.profilePhotoId,
     ownerId: profileUser._id,
     deletedAt: null
-  }).select("+thumbnailKey");
+  }).select("+thumbnailKey +cloudinaryPublicId storageProvider");
   if (!photo) throw httpError(404, "Profile photograph not found");
+  if (redirectAuthorizedAsset(res, photo, "thumbnail")) return;
   const file = resolveStorageKey(photo.thumbnailKey);
   res.set({
     "Content-Type": "image/webp",

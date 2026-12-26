@@ -11,6 +11,7 @@ const { authorizeMediaAccess, authorizeAlbumAction } = require("../src/services/
 const { deleteAlbumComments } = require("../src/services/albumVoiceComments");
 const { notifyAlbumViewers } = require("../src/services/albumActivityNotifications");
 const { normalizeImage } = require("../src/services/mediaProcessing");
+const { uploadBuffer, deliveryUrl, configured: cloudinaryConfigured } = require("../src/services/cloudinaryMediaStorage");
 const { getUploadDir, resolveStorageKey, removeStoredFile, ensureStorageDirectories } = require("../src/config/storage");
 const { asyncRoute, httpError } = require("../utils/http");
 
@@ -52,7 +53,7 @@ async function removeCreatedFiles(keys) {
 async function saveUploadedFile(file, userId, albumId, caption, setAsProfilePhoto = false) {
   const id = crypto.randomUUID();
   const originalKey = `originals/${id}.webp`;
-  const thumbnailKey = `thumbnails/${id}.webp`;
+  const legacyThumbnailKey = `thumbnails/${id}.webp`;
   const createdKeys = [];
   let asset;
   let usageUpdated = false;
@@ -60,26 +61,53 @@ async function saveUploadedFile(file, userId, albumId, caption, setAsProfilePhot
   try {
     const data = await fs.promises.readFile(file.path);
     const { data: processed, width, height } = await normalizeImage(data);
-    const thumbnail = await sharp(processed)
-      .resize({ width: 480, height: 480, fit: "inside", withoutEnlargement: true })
-      .webp({ quality: 78 })
-      .toBuffer();
     const user = await User.findById(userId);
     if (!user) throw httpError(404, "Account not found");
     if (user.storageUsed + processed.length > user.storageQuota) throw httpError(413, "Storage quota exceeded");
 
-    const root = ensureStorageDirectories();
-    await fs.promises.writeFile(path.join(root, originalKey), processed, { mode: 0o600 });
-    createdKeys.push(originalKey);
-    await fs.promises.writeFile(path.join(root, thumbnailKey), thumbnail, { mode: 0o600 });
-    createdKeys.push(thumbnailKey);
+    let cloudinaryPublicId = null;
+    let cloudinaryOriginalUrl = null;
+    let cloudinaryThumbnailUrl = null;
+    let storageProvider = "cloudinary";
+    let storageKey = `cloudinary:${id}`;
+    let thumbnailKey = `cloudinary:${id}`;
+    let processedKey = `cloudinary:${id}`;
+    if (cloudinaryConfigured()) {
+      const cloudinaryUpload = await uploadBuffer(processed, {
+        folder: "gallerio/media",
+        publicId: id
+      });
+      cloudinaryPublicId = cloudinaryUpload.public_id;
+      cloudinaryOriginalUrl = deliveryUrl(cloudinaryPublicId);
+      cloudinaryThumbnailUrl = deliveryUrl(cloudinaryPublicId, { thumbnail: true });
+      storageKey = `cloudinary:${cloudinaryPublicId}`;
+      thumbnailKey = `cloudinary:${cloudinaryPublicId}`;
+      processedKey = `cloudinary:${cloudinaryPublicId}`;
+    } else if (process.env.NODE_ENV === "test") {
+      const root = ensureStorageDirectories();
+      await fs.promises.writeFile(path.join(root, originalKey), processed, { mode: 0o600 });
+      createdKeys.push(originalKey);
+      const thumbnail = await sharp(processed).resize({ width: 480, height: 480, fit: "inside", withoutEnlargement: true }).webp({ quality: 78 }).toBuffer();
+      await fs.promises.writeFile(path.join(root, legacyThumbnailKey), thumbnail, { mode: 0o600 });
+      createdKeys.push(legacyThumbnailKey);
+      storageProvider = "local";
+      storageKey = originalKey;
+      thumbnailKey = legacyThumbnailKey;
+      processedKey = originalKey;
+    } else {
+      throw httpError(503, "Cloudinary media storage is not configured");
+    }
 
     asset = await MediaAsset.create({
       ownerId: userId,
       originalName: String(file.originalname || "photograph").replace(/[\r\n]/g, "").slice(0, 255),
-      storageKey: originalKey,
+      storageKey,
       thumbnailKey,
-      processedKey: originalKey,
+      processedKey,
+      storageProvider,
+      cloudinaryPublicId,
+      cloudinaryOriginalUrl,
+      cloudinaryThumbnailUrl,
       mimeType: "image/webp",
       size: processed.length,
       width,
@@ -309,6 +337,14 @@ async function streamAsset(req, res, variant) {
     includeStorage: true
   });
   const key = variant === "thumbnail" ? asset.thumbnailKey : asset.storageKey;
+  if (asset.storageProvider === "cloudinary" && asset.cloudinaryPublicId) {
+    const url = deliveryUrl(asset.cloudinaryPublicId, { thumbnail: variant === "thumbnail" });
+    if (url) {
+      res.set("Cache-Control", "private, no-store");
+      res.redirect(302, url);
+      return;
+    }
+  }
   const file = resolveStorageKey(key);
   res.set({
     "Content-Type": "image/webp",
