@@ -7,6 +7,7 @@
     "start": "node server.js",
     "seed:mockdata": "node scripts/seedMockData.js",
     "provider:smoke": "node scripts/providerSmokeTest.js",
+    "db:audit": "node scripts/auditDatabase.js",
     "oauth:check": "node scripts/oauthConfigurationCheck.js",
     "storage:migrate-s3": "node scripts/migrateStorageToS3.js",
     "test": "node --test tests/*.test.js"
