@@ -446,7 +446,7 @@ export default function UserDashboard({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mfaEnabled, setMfaEnabled] = useState(user?.mfaEnabled === true);
   const [media, setMedia] = useState([]);
-  const [searchResults, setSearchResults] = useState({ media: [], albums: [] });
+  const [searchResults, setSearchResults] = useState({ media: [], albums: [], people: [] });
   const [mediaTotal, setMediaTotal] = useState(0);
   const [mediaPage, setMediaPage] = useState(1);
   const [mediaPages, setMediaPages] = useState(1);
@@ -492,6 +492,7 @@ export default function UserDashboard({
   const [profileOpen, setProfileOpen] = useState(false);
   const [modal, setModal] = useState("");
   const [albumForm, setAlbumForm] = useState({ name: "", description: "", type: "private", coverPhotoId: null });
+  const [albumCoverOptions, setAlbumCoverOptions] = useState([]);
   const [contactEmail, setContactEmail] = useState("");
   const [shareForm, setShareForm] = useState({
     userId: "",
@@ -1037,13 +1038,14 @@ export default function UserDashboard({
       const result = await uploadWithProgress("/api/media/upload", form, progress => {
         setUploadState(current => current ? { ...current, progress } : current);
       });
-      setUploadState(null);
+      setUploadState(current => current ? { ...current, progress: 100 } : current);
       const failedCount = result.failures?.length || 0;
       setSuccess(failedCount
         ? `${result.media.length} photograph(s) uploaded; ${failedCount} could not be uploaded.`
         : `${result.media.length} photograph(s) uploaded successfully.`);
       await reloadCurrent({ refreshUser: true });
       if (albumId) await openAlbum(albumDetail.album);
+      window.setTimeout(() => setUploadState(null), 900);
     } catch (reason) {
       setUploadState(null);
       setError(reason.message);
@@ -1067,6 +1069,28 @@ export default function UserDashboard({
     } catch (reason) {
       setError(reason.message);
     }
+  }
+
+  async function loadAlbumCoverOptions() {
+    try {
+      const result = await api("/api/media?page=1&limit=48");
+      setAlbumCoverOptions(result.media || []);
+    } catch (reason) {
+      setAlbumCoverOptions([]);
+      setError(reason.message);
+    }
+  }
+
+  function chooseRandomAlbumCover() {
+    if (!albumCoverOptions.length) return;
+    const randomIndex = Math.floor(Math.random() * albumCoverOptions.length);
+    setAlbumForm(current => ({ ...current, coverPhotoId: albumCoverOptions[randomIndex].id }));
+  }
+
+  function openCreateAlbum() {
+    setAlbumForm({ name: "", description: "", type: "private", coverPhotoId: null });
+    setModal("create-album");
+    void loadAlbumCoverOptions();
   }
 
   async function openAlbum(album, isOwned = ownAlbumIds.has(album.id)) {
@@ -1259,6 +1283,16 @@ export default function UserDashboard({
       setContactEmail("");
       setSuccess("Invitation email sent. It expires in 7 days.");
       await loadViewData("contacts", searchTerm, mediaPage);
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
+  async function sendSearchInvitation(email) {
+    try {
+      await api("/api/connections/invite", { method: "POST", body: JSON.stringify({ email }) });
+      setSuccess("Invitation email sent.");
+      await loadViewData("contacts", "", 1);
     } catch (reason) {
       setError(reason.message);
     }
@@ -1608,7 +1642,7 @@ export default function UserDashboard({
                         : "Organize and manage your private photo collections."}</p></div>
           <div className="heading-actions">
             {activeView !== "trash" && <button className="primary-button" type="button" onClick={() => fileInput.current?.click()}><span className="material-symbols-outlined">add_photo_alternate</span>Upload photos</button>}
-            {(activeView === "overview" || activeView === "albums") && <button className="secondary-button" type="button" onClick={() => { setAlbumForm({ name: "", description: "", type: "private" }); setModal("create-album"); }}><span className="material-symbols-outlined">create_new_folder</span>Create album</button>}
+            {(activeView === "overview" || activeView === "albums") && <button className="secondary-button" type="button" onClick={openCreateAlbum}><span className="material-symbols-outlined">create_new_folder</span>Create album</button>}
             <input ref={fileInput} hidden type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => {
               const albumId = albumDetail?.album?.id;
               void uploadFiles(event.target.files, albumId);
@@ -1618,7 +1652,11 @@ export default function UserDashboard({
 
         {(authError || error) && <div className="form-error dashboard-alert" role="alert">{authError || error}<button type="button" aria-label="Dismiss error" onClick={() => authError ? onDismissAuthError?.() : setError("")}><span className="material-symbols-outlined">close</span></button></div>}
         {(authNotice || success) && <div className="form-success dashboard-alert" role="status">{authNotice || success}<button type="button" aria-label="Dismiss message" onClick={() => authNotice ? onDismissAuthNotice?.() : setSuccess("")}><span className="material-symbols-outlined">close</span></button></div>}
-        {uploadState && <div className="upload-progress" role="status"><span>Uploading {uploadState.count} photograph(s)</span><strong>{uploadState.progress}%</strong><div className="progress"><span style={{ width: `${uploadState.progress}%` }} /></div></div>}
+        {uploadState && <div className={`upload-progress${uploadState.progress >= 100 ? " upload-progress-complete" : ""}`} role="status">
+          <span>{uploadState.progress >= 100 ? "Upload complete" : `Uploading ${uploadState.count} photograph(s)`}</span>
+          <div className="upload-progress-actions"><strong>{uploadState.progress}%</strong>{uploadState.progress >= 100 && <button type="button" aria-label="Close upload status" onClick={() => setUploadState(null)}>×</button>}</div>
+          <div className="progress"><span style={{ width: `${uploadState.progress}%` }} /></div>
+        </div>}
         {notificationError && activeView === "notifications" && <div className="form-error dashboard-alert" role="alert">{notificationError}</div>}
         {loading && <div className="dashboard-loading" role="status">Loading {activeTitle.toLowerCase()}…</div>}
 
@@ -1652,6 +1690,15 @@ export default function UserDashboard({
         </>}
 
         {!loading && activeView === "search" && <>
+          <section className="gallery-section">
+            <div className="section-heading"><div><h2>People</h2><span>{searchResults.people?.length || 0} Gallerio result{searchResults.people?.length === 1 ? "" : "s"}</span></div></div>
+            {searchResults.people?.length
+              ? <div className="people-search-results">{searchResults.people.map(person => <article className="people-search-result" key={person.id}>
+                <div><strong>{person.displayName}</strong><small>{person.email}</small></div>
+                <button className="secondary-button" type="button" onClick={() => void sendSearchInvitation(person.email)}>Send invite</button>
+              </article>)}</div>
+              : <div className="empty-state compact"><p>No matching Gallerio people.</p></div>}
+          </section>
           <section className="gallery-section">
             <div className="section-heading"><div><h2>Photographs</h2><span>{searchResults.media.length} authorized result{searchResults.media.length === 1 ? "" : "s"}</span></div></div>
             {searchResults.media.length
@@ -1817,7 +1864,7 @@ export default function UserDashboard({
         <p className="dialog-description">{albumDetail.album.description || (albumDetail.owned ? "Private collection" : "Shared collection")}</p>
         <div className="album-dialog-actions">
           {albumDetail.owned && <>
-            <button className="secondary-button" type="button"             onClick={() => { setAlbumForm({ name: albumDetail.album.name, description: albumDetail.album.description || "", type: albumDetail.album.type, coverPhotoId: albumDetail.album.coverPhotoId || null }); setModal("edit-album"); }}>Edit album</button>
+          <button className="secondary-button" type="button" onClick={() => { setAlbumForm({ name: albumDetail.album.name, description: albumDetail.album.description || "", type: albumDetail.album.type, coverPhotoId: albumDetail.album.coverPhotoId || null }); setModal("edit-album"); void loadAlbumCoverOptions(); }}>Edit album</button>
             <button className="secondary-button" type="button" onClick={() => {             setShareForm({ userId: "", role: "viewer", view: true, upload: false, download: false, comment: false, expiresAt: "" }); setModal("share-album"); }}>Share album</button>
             <button className="danger-button" type="button" onClick={() => void deleteAlbum()}>Delete album</button>
           </>}
@@ -1877,7 +1924,7 @@ export default function UserDashboard({
     </Dialog>}
 
     {activePhotoWrap && <Dialog
-      title={activePhotoWrap.period === "weekly" ? "Your weekly Photo Wrap" : "Your monthly Photo Wrap"}
+      title={`Your ${activePhotoWrap.period} Photo Wrap`}
       onClose={() => setActivePhotoWrap(null)}
       wide
     >
@@ -1900,6 +1947,11 @@ export default function UserDashboard({
         <label>Album name<input value={albumForm.name} maxLength={120} required onChange={event => setAlbumForm(current => ({ ...current, name: event.target.value }))} /></label>
         <label>Description<textarea value={albumForm.description} maxLength={1000} rows={3} onChange={event => setAlbumForm(current => ({ ...current, description: event.target.value }))} /></label>
         <label>Collection type<select value={albumForm.type} onChange={event => setAlbumForm(current => ({ ...current, type: event.target.value }))}><option value="private">Private</option><option value="collaborative">Collaborative</option></select></label>
+        <label>Album cover<select value={albumForm.coverPhotoId || ""} onChange={event => setAlbumForm(current => ({ ...current, coverPhotoId: event.target.value || null }))}>
+          <option value="">Choose from your library</option>
+          {albumCoverOptions.map(item => <option value={item.id} key={item.id}>{item.originalName}</option>)}
+        </select></label>
+        <button className="secondary-button" type="button" disabled={!albumCoverOptions.length} onClick={chooseRandomAlbumCover}><span className="material-symbols-outlined">shuffle</span>Use random library photograph</button>
         <div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setModal("")}>Cancel</button><button className="primary-button" type="submit">Create album</button></div>
       </form>
     </Dialog>}
@@ -1910,8 +1962,9 @@ export default function UserDashboard({
         <label>Description<textarea value={albumForm.description} maxLength={1000} rows={3} onChange={event => setAlbumForm(current => ({ ...current, description: event.target.value }))} /></label>
         <label>Album cover<select value={albumForm.coverPhotoId || ""} onChange={event => setAlbumForm(current => ({ ...current, coverPhotoId: event.target.value || null }))}>
           <option value="">Automatic / first photograph</option>
-          {(albumDetail?.items || []).map(item => <option value={item.assetId || item.id} key={item.assetId || item.id}>{item.originalName}</option>)}
+          {albumCoverOptions.map(item => <option value={item.id} key={item.id}>{item.originalName}</option>)}
         </select></label>
+        <button className="secondary-button" type="button" disabled={!albumCoverOptions.length} onClick={chooseRandomAlbumCover}><span className="material-symbols-outlined">shuffle</span>Use random library photograph</button>
         <div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setModal("")}>Cancel</button><button className="primary-button" type="submit">Save changes</button></div>
       </form>
     </Dialog>}
@@ -2532,13 +2585,13 @@ function NotificationsView({ notifications, onRead, onMarkAllRead }) {
 
 function PhotoWrapsView({ wraps, onOpen }) {
   return <section className="dashboard-card">
-    <div className="section-heading"><div><h2>Your Photo Wraps</h2><span>Private highlights from completed weeks and months.</span></div></div>
+    <div className="section-heading"><div><h2>Your Photo Wraps</h2><span>Private highlights from completed days, weeks, and months.</span></div></div>
     {wraps.length ? <div className="photo-wrap-grid">{wraps.map(wrap => <button className="photo-wrap-card" key={wrap.id} type="button" onClick={() => onOpen(wrap)}>
       <div className="photo-wrap-preview">{wrap.mediaIds.slice(0, 4).map(id => <img key={id} crossOrigin="use-credentials" src={mediaUrl(id, "content")} alt="" loading="lazy" decoding="async" />)}</div>
-      <span className="photo-wrap-label">{wrap.period === "weekly" ? "Weekly" : "Monthly"} wrap{!wrap.seenAt && <span className="photo-wrap-new">New</span>}</span>
+      <span className="photo-wrap-label">{wrap.period.charAt(0).toUpperCase() + wrap.period.slice(1)} wrap{!wrap.seenAt && <span className="photo-wrap-new">New</span>}</span>
       <strong>{wrap.photoCount} photograph{wrap.photoCount === 1 ? "" : "s"}</strong>
       <small>{formatDate(wrap.startsAt)} – {formatDate(new Date(new Date(wrap.endsAt).getTime() - 1))}</small>
-    </button>)}</div> : <EmptyState icon="auto_awesome" title="Your first Photo Wrap is on its way">Once you add photographs, Gallerio will collect your weekly and monthly highlights here.</EmptyState>}
+    </button>)}</div> : <EmptyState icon="auto_awesome" title="Your first Photo Wrap is on its way">Once you add photographs, Gallerio will collect your daily, weekly, and monthly highlights here.</EmptyState>}
   </section>;
 }
 

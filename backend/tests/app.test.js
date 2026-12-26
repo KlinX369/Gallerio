@@ -191,12 +191,13 @@ test("Google OAuth callback logs a safe failure code and returns it to the login
 });
 
 test("production authentication cookies work across separately hosted frontend and API origins", async () => {
-  const { User, Session } = require("../src/models");
+  const { User, Session, TrustedDevice } = require("../src/models");
   const bcrypt = require("bcryptjs");
   const previousNodeEnv = process.env.NODE_ENV;
   const previousJwtSecret = process.env.JWT_SECRET;
   const originalFindOne = User.findOne;
   const originalSessionCreate = Session.create;
+  const originalTrustedFindOne = TrustedDevice.findOne;
   const passwordHash = await bcrypt.hash("SecurePassphrase12!", 4);
   const cookies = {};
   User.findOne = () => ({
@@ -210,11 +211,14 @@ test("production authentication cookies work across separately hosted frontend a
     })
   });
   Session.create = async () => ({});
+  TrustedDevice.findOne = () => ({
+    select: async () => ({ lastUsedAt: null, save: async () => ({}) })
+  });
   process.env.NODE_ENV = "production";
   process.env.JWT_SECRET = "test-jwt-secret-longer-than-thirty-two-bytes";
   const response = { cookie: (name, value, options) => { cookies[name] = { value, options }; } };
   try {
-    await authService.loginWithPassword({ email: "example@example.invalid", password: "SecurePassphrase12!" }, response);
+    await authService.loginWithPassword({ email: "example@example.invalid", password: "SecurePassphrase12!", trustedDeviceToken: "trusted-device-token" }, response);
     authService.setCsrfCookie(response);
     assert.equal(cookies.gallerio_session.options.sameSite, "none");
     assert.equal(cookies.gallerio_session.options.secure, true);
@@ -223,6 +227,7 @@ test("production authentication cookies work across separately hosted frontend a
   } finally {
     User.findOne = originalFindOne;
     Session.create = originalSessionCreate;
+    TrustedDevice.findOne = originalTrustedFindOne;
     if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = previousNodeEnv;
     if (previousJwtSecret === undefined) delete process.env.JWT_SECRET;

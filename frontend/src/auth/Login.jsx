@@ -49,6 +49,7 @@ export default function Login({
   const [googleEnabled, setGoogleEnabled] = useState(true);
   const [challengeId, setChallengeId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("mfa") || "");
   const [mfaCode, setMfaCode] = useState("");
+  const [trustDevice, setTrustDevice] = useState(false);
   const [appealOpen, setAppealOpen] = useState(false);
   const [appealReason, setAppealReason] = useState("");
   const [appealSent, setAppealSent] = useState(false);
@@ -102,7 +103,7 @@ export default function Login({
     setBusy(true);
     setError("");
     try {
-      await api("/api/auth/login/mfa", { method: "POST", body: JSON.stringify({ challengeId, code: mfaCode }) });
+      await api("/api/auth/login/mfa", { method: "POST", body: JSON.stringify({ challengeId, code: mfaCode, trustDevice }) });
       await onLoggedIn();
     } catch (reason) {
       setError(reason.message);
@@ -117,6 +118,7 @@ export default function Login({
     {(authNotice || notice) && <div className="form-success" role="status">{authNotice || notice}</div>}
     {error && <div className="form-error" role="alert">{error}</div>}
     <label>Six-digit code<input inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={mfaCode} onChange={event => setMfaCode(event.target.value.replace(/\D/g, "").slice(0, 6))} required autoComplete="one-time-code"/></label>
+    <label className="mfa-option"><input type="checkbox" checked={trustDevice} onChange={event => setTrustDevice(event.target.checked)} /> Trust this device for 30 days</label>
     <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? "Verifying…" : "Verify and sign in"}</button>
   </form></section></main>;
 

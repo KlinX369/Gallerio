@@ -17,7 +17,10 @@ const register = asyncRoute(async (req, res) => {
 });
 
 const login = asyncRoute(async (req, res) => {
-  const result = await authService.loginWithPassword(req.body, res);
+  const result = await authService.loginWithPassword({
+    ...req.body,
+    trustedDeviceToken: req.cookies?.gallerio_trusted_device
+  }, res);
   res.json(result.mfaRequired ? result : { user: result });
 });
 

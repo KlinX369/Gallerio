@@ -8,6 +8,7 @@ const { Album, AlbumItem, AlbumMember, MediaAsset, Session, User } = require("..
 function queryResult(value) {
   return {
     sort() { return this; },
+    select() { return this; },
     limit() { return this; },
     then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); }
   };
@@ -19,6 +20,7 @@ test("global search escapes terms and only returns shared media through active v
     itemAggregate: AlbumItem.aggregate,
     memberFind: AlbumMember.find,
     mediaFind: MediaAsset.find,
+    userFind: User.find,
     sessionFindOne: Session.findOne,
     userFindById: User.findById,
     jwtSecret: process.env.JWT_SECRET
@@ -32,6 +34,7 @@ test("global search escapes terms and only returns shared media through active v
 
   const user = { _id: userId, accountStatus: "active" };
   User.findById = async () => user;
+  User.find = () => queryResult([]);
   Session.findOne = async () => ({ _id: "session" });
   AlbumMember.find = filter => {
     membershipFilter = filter;
@@ -98,6 +101,7 @@ test("global search escapes terms and only returns shared media through active v
     AlbumItem.aggregate = originals.itemAggregate;
     AlbumMember.find = originals.memberFind;
     MediaAsset.find = originals.mediaFind;
+    User.find = originals.userFind;
     Session.findOne = originals.sessionFindOne;
     User.findById = originals.userFindById;
     if (originals.jwtSecret === undefined) delete process.env.JWT_SECRET;

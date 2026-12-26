@@ -45,9 +45,16 @@ function parseVoiceComment(req, res, next) {
 router.post("/", asyncRoute(async (req, res) => {
   const name = String(req.body.name || "").trim();
   if (!name || name.length > 120) throw httpError(400, "A valid album name is required");
-  const album = await Album.create({ ownerId: req.user._id, name, description: String(req.body.description || "").slice(0, 1000), type: req.body.type === "collaborative" ? "collaborative" : "private" });
+  let coverPhotoId = null;
+  if (req.body.coverPhotoId) {
+    if (!mongoose.isValidObjectId(req.body.coverPhotoId)) throw httpError(400, "A valid cover photograph is required");
+    const cover = await MediaAsset.findOne({ _id: req.body.coverPhotoId, ownerId: req.user._id, deletedAt: null });
+    if (!cover) throw httpError(400, "The album cover must be a photograph in your library");
+    coverPhotoId = cover._id;
+  }
+  const album = await Album.create({ ownerId: req.user._id, name, description: String(req.body.description || "").slice(0, 1000), type: req.body.type === "collaborative" ? "collaborative" : "private", coverPhotoId });
   await AuditLog.create({ actorId: req.user._id, action: "album.created", resourceType: "Album", resourceId: album._id });
-  res.status(201).json({ album: { id: String(album._id), name: album.name, description: album.description, type: album.type, createdAt: album.createdAt } });
+  res.status(201).json({ album: { id: String(album._id), name: album.name, description: album.description, type: album.type, coverPhotoId: album.coverPhotoId ? String(album.coverPhotoId) : null, createdAt: album.createdAt } });
 }));
 
 router.get("/", asyncRoute(async (req, res) => {
@@ -194,9 +201,9 @@ router.patch("/:id", asyncRoute(async (req, res) => {
       album.coverPhotoId = null;
     } else {
       if (!mongoose.isValidObjectId(req.body.coverPhotoId)) throw httpError(400, "A valid cover photograph is required");
-      const item = await AlbumItem.findOne({ albumId: album._id, assetId: req.body.coverPhotoId });
-      if (!item) throw httpError(400, "The album cover must be a photograph in this album");
-      album.coverPhotoId = req.body.coverPhotoId;
+      const cover = await MediaAsset.findOne({ _id: req.body.coverPhotoId, ownerId: req.user._id, deletedAt: null });
+      if (!cover) throw httpError(400, "The album cover must be a photograph in your library");
+      album.coverPhotoId = cover._id;
     }
   }
   await album.save();

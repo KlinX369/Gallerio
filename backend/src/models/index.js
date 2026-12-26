@@ -61,6 +61,15 @@ const loginChallengeSchema = new mongoose.Schema({
 }, baseOptions);
 loginChallengeSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
+const trustedDeviceSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  tokenHash: { type: String, required: true, unique: true, select: false },
+  expiresAt: { type: Date, required: true },
+  lastUsedAt: { type: Date, default: null },
+  userAgentHash: { type: String, default: null }
+}, baseOptions);
+trustedDeviceSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 const connectionSchema = new mongoose.Schema({
   userA: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   userB: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
@@ -339,7 +348,7 @@ notificationSchema.post("insertMany", notifications => queueNotificationPush(not
 
 const photoWrapSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
-  period: { type: String, enum: ["weekly", "monthly"], required: true },
+  period: { type: String, enum: ["daily", "weekly", "monthly"], required: true },
   startsAt: { type: Date, required: true },
   endsAt: { type: Date, required: true },
   photoCount: { type: Number, required: true, min: 1 },
@@ -352,6 +361,7 @@ module.exports = {
   User: mongoose.models.User || mongoose.model("User", userSchema),
   Session: mongoose.models.Session || mongoose.model("Session", sessionSchema),
   LoginChallenge: mongoose.models.LoginChallenge || mongoose.model("LoginChallenge", loginChallengeSchema),
+  TrustedDevice: mongoose.models.TrustedDevice || mongoose.model("TrustedDevice", trustedDeviceSchema),
   AccountAppeal: mongoose.models.AccountAppeal || mongoose.model("AccountAppeal", accountAppealSchema),
   Connection: mongoose.models.Connection || mongoose.model("Connection", connectionSchema),
   Invitation: mongoose.models.Invitation || mongoose.model("Invitation", invitationSchema),

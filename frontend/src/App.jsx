@@ -32,14 +32,17 @@ function hashWithoutParameter(parameter) {
 
 export default function App() {
   const [user, setUser] = useState(null);
-  const [theme, setTheme] = useState(() => {
+  const [themePreference, setThemePreference] = useState(() => {
     try {
-      return window.localStorage.getItem("gallerio-theme") === "dark" ? "dark" : "light";
+      const stored = window.localStorage.getItem("gallerio-theme");
+      return ["light", "dark", "system"].includes(stored) ? stored : "system";
     } catch (error) {
       console.warn("Theme preference could not be loaded", error);
-      return "light";
+      return "system";
     }
   });
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false);
+  const theme = themePreference === "system" ? (systemDark ? "dark" : "light") : themePreference;
   const [pendingInvite, setPendingInvite] = useState(() => getInvitationToken(window.location.hash));
   const [pendingCircleInvite, setPendingCircleInvite] = useState(() => getCircleInvitationToken(window.location.hash));
   const [authNotice, setAuthNotice] = useState("");
@@ -84,13 +87,25 @@ export default function App() {
   const dismissAuthError = useCallback(() => setAuthError(""), []);
 
   useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return undefined;
+    const update = event => setSystemDark(event.matches);
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, []);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
-      window.localStorage.setItem("gallerio-theme", theme);
+      window.localStorage.setItem("gallerio-theme", themePreference);
     } catch (error) {
       console.warn("Theme preference could not be saved", error);
     }
-  }, [theme]);
+  }, [theme, themePreference]);
+
+  const toggleTheme = useCallback(() => {
+    setThemePreference(current => current === "light" ? "dark" : current === "dark" ? "system" : "light");
+  }, []);
 
   useEffect(() => {
     queueMicrotask(() => { void loadUser(); });
@@ -176,11 +191,11 @@ export default function App() {
     return authPage;
   }
   return user.isAdmin
-    ? <AdminDashboard user={user} onLogout={loadUser} theme={theme} onToggleTheme={() => setTheme(current => current === "dark" ? "light" : "dark")} />
+    ? <AdminDashboard user={user} onLogout={loadUser} theme={theme} onToggleTheme={toggleTheme} />
     : <UserDashboard
       user={user}
       theme={theme}
-      onToggleTheme={() => setTheme(current => current === "dark" ? "light" : "dark")}
+      onToggleTheme={toggleTheme}
       authError={authError}
       authNotice={authNotice}
       onDismissAuthError={dismissAuthError}

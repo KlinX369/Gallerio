@@ -3,7 +3,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 const { OAuth2Client } = require("google-auth-library");
-const { User, Session, OAuthTransaction, LoginChallenge } = require("../src/models");
+const { User, Session, OAuthTransaction, LoginChallenge, TrustedDevice } = require("../src/models");
 const { httpError } = require("./http");
 const { sendEmail } = require("./sendEmail");
 const { getFrontendUrl, getFrontendOrigins } = require("./urls");
@@ -70,7 +70,7 @@ async function registerAccount({ displayName, email, password, invitationToken, 
   return { id: String(user._id), displayName: user.displayName, email: user.email };
 }
 
-async function loginWithPassword({ email, password }, res) {
+async function loginWithPassword({ email, password, trustedDeviceToken }, res) {
   if (!email || !password) throw httpError(400, "Email and password are required");
   const user = await User.findOne({ email: String(email).trim().toLowerCase() }).select("+passwordHash");
   if (!user || !await bcrypt.compare(password, user.passwordHash || "")) throw httpError(401, "Invalid email or password");
@@ -80,7 +80,31 @@ async function loginWithPassword({ email, password }, res) {
     throw error;
   }
   if (!user.emailVerifiedAt) throw httpError(403, "Verify your email address before signing in");
-  if (user.mfaEnabled) return issueLoginChallenge(user);
+  if (trustedDeviceToken) {
+    const tokenHash = crypto.createHash("sha256").update(String(trustedDeviceToken)).digest("hex");
+    const trusted = await TrustedDevice.findOne({ userId: user._id, tokenHash, expiresAt: { $gt: new Date() } }).select("+tokenHash");
+    if (trusted) {
+      trusted.lastUsedAt = new Date();
+      await trusted.save();
+      return createAuthenticatedSession(user, res);
+    }
+  }
+  return issueLoginChallenge(user);
+}
+
+function setTrustedDeviceCookie(res, token) {
+  res.cookie("gallerio_trusted_device", token, cookieOptions(30 * 24 * 60 * 60 * 1000));
+}
+
+async function trustCurrentDevice(user, res) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  await TrustedDevice.create({
+    userId: user._id,
+    tokenHash,
+    expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+  });
+  setTrustedDeviceCookie(res, token);
   return createAuthenticatedSession(user, res);
 }
 
@@ -101,7 +125,7 @@ async function issueLoginChallenge(user) {
   return { mfaRequired: true, challengeId: String(challenge._id) };
 }
 
-async function verifyLoginChallenge({ challengeId, code }, res) {
+async function verifyLoginChallenge({ challengeId, code, trustDevice }, res) {
   if (!mongoose.isValidObjectId(challengeId) || !/^\d{6}$/.test(String(code))) throw httpError(400, "Enter a valid sign-in code");
   const challenge = await LoginChallenge.findOne({
     _id: challengeId,
@@ -114,6 +138,7 @@ async function verifyLoginChallenge({ challengeId, code }, res) {
   if (!user || user.accountStatus !== "active") throw httpError(403, "Account is unavailable");
   challenge.consumedAt = new Date();
   await challenge.save();
+  if (trustDevice === true) return trustCurrentDevice(user, res);
   return createAuthenticatedSession(user, res);
 }
 

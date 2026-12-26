@@ -1,6 +1,6 @@
 const express = require("express");
 const { requireAuth } = require("../middlewares/auth");
-const { Album, AlbumItem, AlbumMember, MediaAsset } = require("../src/models");
+const { Album, AlbumItem, AlbumMember, MediaAsset, User } = require("../src/models");
 const { asyncRoute } = require("../utils/http");
 
 const router = express.Router();
@@ -12,7 +12,7 @@ function escapedRegex(value) {
 
 router.get("/", asyncRoute(async (req, res) => {
   const query = String(req.query.q || "").trim().slice(0, 100);
-  if (!query) return res.json({ media: [], albums: [] });
+  if (!query) return res.json({ media: [], albums: [], people: [] });
   const nameMatch = { $regex: escapedRegex(query), $options: "i" };
   const memberships = await AlbumMember.find({
     userId: req.user._id,
@@ -23,11 +23,16 @@ router.get("/", asyncRoute(async (req, res) => {
   const sharedAlbumIds = memberships.map(member => member.albumId);
   const permissionsByAlbum = new Map(memberships.map(member => [String(member.albumId), member.permissions]));
 
-  const [ownedAlbums, sharedAlbums, ownedMedia] = await Promise.all([
+  const [ownedAlbums, sharedAlbums, ownedMedia, people] = await Promise.all([
     Album.find({ ownerId: req.user._id, name: nameMatch }).sort({ createdAt: -1 }).limit(50),
     Album.find({ _id: { $in: sharedAlbumIds }, name: nameMatch }).sort({ createdAt: -1 }).limit(50),
     MediaAsset.find({ ownerId: req.user._id, deletedAt: null, originalName: nameMatch })
-      .sort({ createdAt: -1 }).limit(50)
+      .sort({ createdAt: -1 }).limit(50),
+    User.find({
+      _id: { $ne: req.user._id },
+      accountStatus: "active",
+      $or: [{ displayName: nameMatch }, { email: nameMatch }]
+    }).select("displayName email profilePhotoId").limit(20)
   ]);
 
   const sharedItems = sharedAlbumIds.length
@@ -101,6 +106,7 @@ router.get("/", asyncRoute(async (req, res) => {
 
   media.push(...sharedByAsset.values());
   res.json({
+    people: people.map(person => ({ id: String(person._id), displayName: person.displayName, email: person.email, profilePhotoId: person.profilePhotoId ? String(person.profilePhotoId) : null })),
     media,
     albums: [
       ...ownedAlbums.map(album => ({ id: String(album._id), name: album.name, description: album.description, type: album.type, owned: true })),

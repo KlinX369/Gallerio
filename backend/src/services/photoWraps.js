@@ -7,7 +7,9 @@ function getCompletedPeriods(now = new Date()) {
   const previousWeekStart = new Date(currentWeekStart.getTime() - 7 * 24 * 60 * 60 * 1000);
   const currentMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
   const previousMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
+  const previousDayStart = new Date(today.getTime() - 24 * 60 * 60 * 1000);
   return [
+    { period: "daily", startsAt: previousDayStart, endsAt: today },
     { period: "weekly", startsAt: previousWeekStart, endsAt: currentWeekStart },
     { period: "monthly", startsAt: previousMonthStart, endsAt: currentMonthStart }
   ];
@@ -45,7 +47,7 @@ async function generatePhotoWraps(now = new Date()) {
       await Notification.create({
         userId: user._id,
         type: "photo_wrap",
-        title: period.period === "weekly" ? "Your weekly Photo Wrap is ready" : "Your monthly Photo Wrap is ready",
+        title: period.period === "daily" ? "Your daily Photo Wrap is ready" : period.period === "weekly" ? "Your weekly Photo Wrap is ready" : "Your monthly Photo Wrap is ready",
         message: `Look back at ${photoCount} photograph${photoCount === 1 ? "" : "s"} you added during this ${period.period} period.`,
         resourceType: "PhotoWrap",
         resourceId: wrap._id
